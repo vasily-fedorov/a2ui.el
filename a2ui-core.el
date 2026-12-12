@@ -700,5 +700,152 @@ a plist with :surface, :dirty (component ids to patch), :redraw
                            'protocol)
        nil))))
 
+;;; Value resolution
+
+(defun a2ui--surface-current ()
+  "Return the surface being rendered, or signal an error."
+  (or a2ui--current-surface
+      (error "No A2UI surface is current")))
+
+(defun a2ui--resolve-path (pointer context-path)
+  "Resolve POINTER against CONTEXT-PATH.
+Absolute pointers win; relative ones are appended to the context,
+which is what list iterators rely on."
+  (cond
+   ((null pointer) nil)
+   ((string-prefix-p "/" pointer) pointer)
+   ((null context-path) (concat "/" pointer))
+   (t (concat context-path "/" pointer))))
+
+(defun a2ui--resolve-call (name args context-path surface)
+  "Resolve the function call NAME with ARGS in CONTEXT-PATH."
+  (pcase name
+    ((or "@index" "index")
+     (let ((match (and (stringp context-path)
+                       (string-match "/\\([0-9]+\\)\\'" context-path))))
+       (and match (string-to-number (match-string 1 context-path)))))
+    ("required"
+     (let ((value (a2ui-resolve-value (a2ui--jget args "value")
+                                      context-path surface)))
+       (and (not (null value))
+            (not (equal value ""))
+            (not (eq value a2ui--null))
+            t)))
+    ("email"
+     (let ((value (a2ui-resolve-value (a2ui--jget args "value")
+                                      context-path surface)))
+       (and (stringp value)
+            (string-match-p "\\`[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+\\'"
+                            value)
+            t)))
+    ((or "length" "@length")
+     (let ((value (a2ui-resolve-value (a2ui--jget args "value")
+                                      context-path surface)))
+       (cond ((stringp value) (length value))
+             ((vectorp value) (length value))
+             ((listp value) (length value))
+             (t 0))))
+    ("regex"
+     (let ((value (a2ui-resolve-value (a2ui--jget args "value")
+                                      context-path surface))
+           (pattern (a2ui-resolve-value (a2ui--jget args "pattern")
+                                        context-path surface)))
+       (and (stringp value) (stringp pattern)
+            (string-match-p pattern value)
+            t)))
+    ("not"
+     (not (a2ui-resolve-value (a2ui--jget args "value") context-path surface)))
+    ("and"
+     (cl-every (lambda (arg) (a2ui-resolve-value arg context-path surface))
+               (append (a2ui--jget args "values") nil)))
+    ("or"
+     (cl-some (lambda (arg) (a2ui-resolve-value arg context-path surface))
+              (append (a2ui--jget args "values") nil)))
+    (_
+     (a2ui--report-error a2ui--current-connection "UNKNOWN_FUNCTION"
+                         (format "Unknown A2UI function: %s" name)
+                         'function)
+     nil)))
+
+(defun a2ui-resolve-value (value &optional context-path surface)
+  "Resolve VALUE to a Lisp value.
+VALUE may be an IR value form or a raw JSON value.  CONTEXT-PATH is
+the enclosing iterator path and SURFACE the surface holding the
+data model.  An object with a `valid' key resolves through that
+flag, which is what DynamicBoolean coercion requires."
+  (let* ((surface (or surface a2ui--current-surface))
+         (form (if (and (consp value) (keywordp (car value))) value
+                 (a2ui--normalize-value
+                  (or (and surface (a2ui--surface-version surface)) "v1.0")
+                  value)))
+         (result
+          (pcase (car form)
+            (:lit (nth 1 form))
+            (:path (and surface
+                        (a2ui--ptr-get
+                         (a2ui--surface-data surface)
+                         (a2ui--resolve-path (nth 1 form) context-path))))
+            (:call (a2ui--resolve-call (nth 1 form) (nth 2 form)
+                                       context-path surface))
+            (_ (nth 1 form)))))
+    (if (and (a2ui--jobject-p result) (a2ui--jhas result "valid"))
+        (a2ui--jget result "valid")
+      result)))
+
+(defun a2ui--collect-bindings (value context-path into)
+  "Return INTO extended with the path bindings of VALUE.
+Each binding is a (PTR . CONTEXT-PATH) pair.  The accumulator is
+returned rather than mutated through the parameter, because a
+callee's parameter is a fresh binding and mutation would not reach
+the caller."
+  (cond
+   ((and (consp value) (keywordp (car value)))
+    (pcase (car value)
+      (:path (cons (cons (a2ui--resolve-path (nth 1 value) context-path)
+                         context-path)
+                   into))
+      (:call (a2ui--collect-bindings (nth 2 value) context-path into))
+      (_ into)))
+   ((a2ui--jobject-p value)
+    (dolist (cell value into)
+      (setq into (a2ui--collect-bindings (cdr cell) context-path into))))
+   ((vectorp value)
+    ;; A RESULT form in `dotimes' makes the byte compiler report the
+    ;; loop variable as unused, so return through a `progn' instead.
+    (dotimes (index (length value))
+      (setq into (a2ui--collect-bindings (aref value index) context-path into)))
+    into)
+   (t into)))
+
+(defun a2ui-bindings-referencing (surface pointer)
+  "Return component ids of SURFACE whose properties bind to POINTER.
+A binding below POINTER also matches, so updating \"/user\" refreshes
+a component bound to \"/user/name\"."
+  (let ((result nil)
+        (prefix (if (member pointer '("" "/")) "" pointer)))
+    (maphash
+     (lambda (id node)
+       (let ((bindings (a2ui--collect-bindings (a2ui--node-props node) nil nil)))
+         (when (seq-some
+                (lambda (binding)
+                  (or (equal prefix "")
+                      (equal (car binding) pointer)
+                      (string-prefix-p (concat prefix "/") (car binding))))
+                bindings)
+           (push id result))))
+     (a2ui--surface-components surface))
+    (nreverse result)))
+
+(defun a2ui-set-data-value (path value &optional surface)
+  "Set VALUE at PATH in the SURFACE data model.
+Return non-nil when the data model changed.  SURFACE defaults to the
+surface being rendered."
+  (let* ((surface (or surface (a2ui--surface-current)))
+         (old (a2ui--surface-data surface))
+         (new (a2ui--ptr-set old path value)))
+    (unless (equal old new)
+      (setf (a2ui--surface-data surface) new)
+      t)))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here

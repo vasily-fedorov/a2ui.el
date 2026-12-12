@@ -416,5 +416,79 @@
                      (a2ui-json-parse "{\"email\":\"a@b\"}")))
       (should (plist-get result :data-changed)))))
 
+;;; Value resolution
+
+(ert-deftest a2ui-resolve-literal-and-raw ()
+  (should (equal (a2ui-resolve-value '(:lit "x")) "x"))
+  (should (equal (a2ui-resolve-value '(:lit 3)) 3))
+  (should (equal (a2ui-resolve-value (list :raw (a2ui-json-parse "[1,2]")))
+                 (a2ui-json-parse "[1,2]")))
+  (should (equal (a2ui-resolve-value "raw-string") "raw-string")))
+
+(ert-deftest a2ui-resolve-absolute-path ()
+  (let ((surface (a2ui-test--surface (a2ui-json-parse "{\"user\":{\"name\":\"Bob\"}}"))))
+    (should (equal (a2ui-resolve-value '(:path "/user/name") nil surface) "Bob"))
+    (should-not (a2ui-resolve-value '(:path "/nope") nil surface))))
+
+(ert-deftest a2ui-resolve-relative-path-with-context ()
+  (let ((surface (a2ui-test--surface
+                  (a2ui-json-parse "{\"items\":[{\"name\":\"A\"},{\"name\":\"B\"}]}"))))
+    (should (equal (a2ui-resolve-value '(:path "name") "/items/1" surface) "B"))
+    (should (equal (a2ui-resolve-value '(:path "/items/0/name") "/items/1" surface) "A"))))
+
+(ert-deftest a2ui-resolve-index ()
+  (let ((surface (a2ui-test--surface nil)))
+    (should (equal (a2ui-resolve-value '(:call "@index" nil) "/items/2" surface) 2))
+    (should-not (a2ui-resolve-value '(:call "@index" nil) "/items" surface))))
+
+(ert-deftest a2ui-resolve-predicates ()
+  (let ((surface (a2ui-test--surface
+                  (a2ui-json-parse "{\"email\":\"a@b.co\",\"empty\":\"\"}"))))
+    (should (a2ui-resolve-value
+             (list :call "required" (list (cons "value" '(:path "/email"))))
+             nil surface))
+    (should-not (a2ui-resolve-value
+                 (list :call "required" (list (cons "value" '(:path "/empty"))))
+                 nil surface))
+    (should (a2ui-resolve-value
+             (list :call "email" (list (cons "value" '(:path "/email"))))
+             nil surface))
+    (should (= (a2ui-resolve-value
+                (list :call "length" (list (cons "value" '(:path "/email"))))
+                nil surface)
+               6))))
+
+(ert-deftest a2ui-resolve-unknown-function-reports ()
+  (let* ((surface (a2ui-test--surface nil))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_conn plist) (push (plist-get plist :code) errors)))))
+    (should-not (a2ui-resolve-value '(:call "noSuchFunction" nil) nil surface))
+    (should (equal errors '("UNKNOWN_FUNCTION")))))
+
+(ert-deftest a2ui-resolve-validation-result-object ()
+  (let ((surface (a2ui-test--surface nil)))
+    (should (eq (a2ui-resolve-value
+                 (list :raw (a2ui-json-parse "{\"valid\":true,\"message\":\"ok\"}"))
+                 nil surface)
+                t))))
+
+(ert-deftest a2ui-bindings-referencing ()
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v1.0")))
+    (a2ui--surface-set-components
+     surface
+     (a2ui-json-parse "[{\"id\":\"t\",\"component\":\"Text\",\"text\":{\"path\":\"/user/name\"}},{\"id\":\"u\",\"component\":\"Text\",\"text\":{\"path\":\"/other\"}}]")
+     "v0.9")
+    (should (equal (a2ui-bindings-referencing surface "/user/name") '("t")))
+    (should (equal (a2ui-bindings-referencing surface "/user") '("t")))
+    (should (equal (a2ui-bindings-referencing surface "/nothing") nil))))
+
+(ert-deftest a2ui-set-data-value ()
+  (let ((surface (a2ui-test--surface nil)))
+    (should (a2ui-set-data-value "/a/b" 5 surface))
+    (should (equal (a2ui--surface-data surface) (a2ui-json-parse "{\"a\":{\"b\":5}}")))
+    (should-not (a2ui-set-data-value "/a/b" 5 surface))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
