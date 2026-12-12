@@ -1,0 +1,140 @@
+;;; a2ui-test.el --- Tests for a2ui.el  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; ERT suite for the A2UI client. No network access, no timers.
+
+;;; Code:
+
+(require 'ert)
+(require 'a2ui-core)
+
+(defun a2ui-test--conn ()
+  "Return a connection with no buffer and a capturing send function."
+  (a2ui--make-connection
+   :name "test" :kind 'test :version "v0.9" :state 'ready
+   :surfaces (make-hash-table :test #'equal)
+   :surface-order nil
+   :send (lambda (&rest _) nil)))
+
+(defun a2ui-test--surface (data &optional version)
+  "Return a surface with DATA and VERSION."
+  (let ((surface (a2ui--make-surface :id "s" :version (or version "v1.0"))))
+    (setf (a2ui--surface-data surface) data)
+    surface))
+
+;;; JSON helpers
+
+(ert-deftest a2ui-json-parse-shapes ()
+  (should (equal (a2ui-json-parse "{\"a\":1,\"b\":\"x\"}") '(("a" . 1) ("b" . "x"))))
+  (should (equal (a2ui-json-parse "[1,2]") [1 2]))
+  (should (vectorp (a2ui-json-parse "[]")))
+  (should (null (a2ui-json-parse "{}"))))
+
+(ert-deftest a2ui-json-parse-sentinels ()
+  (should (eq (a2ui--jget (a2ui-json-parse "{\"a\":null}") "a") a2ui--null))
+  (should (eq (a2ui--jget (a2ui-json-parse "{\"a\":false}") "a") a2ui--false))
+  (should (eq (a2ui--jget (a2ui-json-parse "{\"a\":true}") "a") t))
+  (should (a2ui--jhas (a2ui-json-parse "{\"a\":null}") "a")))
+
+(ert-deftest a2ui-json-serialize-roundtrip ()
+  (let ((text "{\"a\":{\"b\":[1,null,false,{\"c\":\"d\"}]}}"))
+    (should (equal (a2ui-json-serialize (a2ui-json-parse text)) text))))
+
+(ert-deftest a2ui-json-roundtrip-unusual-keys ()
+  ;; Native parsing interns keys as symbols and native serialization
+  ;; rejects string keys, so these cases guard the converters.
+  (dolist (text '("{\"a/b\":1}" "{\"\":1}" "{\"1\":2}" "{\"A\":1}"
+                  "{\"a b\":4}" "{\"a~b\":5}" "{\"$schema\":6}"
+                  "{\"@path\":7}" "{\"org.a2ui/ui\":8}"))
+    (should (equal (a2ui-json-serialize (a2ui-json-parse text)) text))))
+
+(ert-deftest a2ui-json-parse-keys-are-strings ()
+  (should (equal (mapcar #'car (a2ui-json-parse "{\"a\":1}")) '("a")))
+  (should (stringp (caar (a2ui-json-parse "{\"a\":1}")))))
+
+(ert-deftest a2ui-json-predicates ()
+  (should (a2ui--jobject-p (a2ui-json-parse "{\"a\":1}")))
+  (should (a2ui--jobject-p (a2ui-json-parse "{}")))
+  (should (a2ui--jarray-p (a2ui-json-parse "[]")))
+  (should-not (a2ui--jarray-p (a2ui-json-parse "{\"a\":1}")))
+  (should-not (a2ui--jobject-p (a2ui-json-parse "[1]"))))
+
+(ert-deftest a2ui-alist-remove ()
+  (should (equal (a2ui--alist-remove '("a") (a2ui-json-parse "{\"a\":1,\"b\":2}"))
+                 (a2ui-json-parse "{\"b\":2}"))))
+
+;;; JSON Pointer
+
+(ert-deftest a2ui-ptr-escape-roundtrip ()
+  (should (equal (a2ui--ptr-escape "a/b~c") "a~1b~0c"))
+  (dolist (token '("a/b~c" "~1" "~0" "a b" "" "0" "-"))
+    (should (equal (a2ui--ptr-unescape (a2ui--ptr-escape token)) token))))
+
+(ert-deftest a2ui-ptr-parse ()
+  (should (equal (a2ui--ptr-parse "/a/b~1c") '("a" "b/c")))
+  (should (equal (a2ui--ptr-parse "/items/0") '("items" "0")))
+  (should (equal (a2ui--ptr-parse "") nil))
+  (should (equal (a2ui--ptr-parse "/") nil))
+  (should (equal (a2ui--ptr-parse nil) nil))
+  (should-error (a2ui--ptr-parse "relative")))
+
+(ert-deftest a2ui-ptr-index ()
+  (should (= (a2ui--ptr-index "0") 0))
+  (should (= (a2ui--ptr-index "12") 12))
+  (should-not (a2ui--ptr-index "01"))
+  (should-not (a2ui--ptr-index "-"))
+  (should-not (a2ui--ptr-index "x")))
+
+(ert-deftest a2ui-ptr-get ()
+  (let ((data (a2ui-json-parse "{\"a\":{\"b\":[10,20,{\"c\":\"d\"}]}}")))
+    (should (equal (a2ui--ptr-get data "/a/b/0") 10))
+    (should (equal (a2ui--ptr-get data "/a/b/2/c") "d"))
+    (should (equal (a2ui--ptr-get data "/a/b" 'missing)
+                   (a2ui-json-parse "[10,20,{\"c\":\"d\"}]")))
+    (should (equal (a2ui--ptr-get data "/a/x" 'missing) 'missing))
+    (should (equal (a2ui--ptr-get data "/a/b/9" 'missing) 'missing))
+    (should (equal (a2ui--ptr-get data "" 'missing) data))))
+
+(ert-deftest a2ui-ptr-set ()
+  (should (equal (a2ui--ptr-set nil "/a/b/c" 1)
+                 (a2ui-json-parse "{\"a\":{\"b\":{\"c\":1}}}")))
+  (should (equal (a2ui--ptr-set (a2ui-json-parse "{\"a\":1}") "/a" 2)
+                 (a2ui-json-parse "{\"a\":2}")))
+  (let ((data (a2ui-json-parse "[10,20]")))
+    (should (equal (a2ui--ptr-set data "/1" 99) (a2ui-json-parse "[10,99]")))
+    (should (equal (a2ui--ptr-set data "/-" 30) (a2ui-json-parse "[10,20,30]")))
+    (should (equal (a2ui--ptr-set data "/0/x" 1)
+                   (a2ui-json-parse "[{\"x\":1},20]"))))
+  (should (equal (a2ui--ptr-set (a2ui-json-parse "{\"a\":1}") ""
+                                (a2ui-json-parse "{\"b\":2}"))
+                 (a2ui-json-parse "{\"b\":2}"))))
+
+(ert-deftest a2ui-ptr-set-idempotent ()
+  (let ((data (a2ui-json-parse "{\"a\":{\"b\":1}}")))
+    (should (equal (a2ui--ptr-set data "/a/b" 1) data))))
+
+(ert-deftest a2ui-ptr-operations-do-not-mutate-input ()
+  ;; `copy-sequence' on an alist is shallow, so a naive implementation
+  ;; mutates the caller's data through the shared entry cells.  That
+  ;; would silently break change detection in the renderer.
+  (let ((data (a2ui-json-parse "{\"a\":{\"b\":1},\"c\":2}")))
+    (a2ui--ptr-set data "/a/b" 99)
+    (should (equal data (a2ui-json-parse "{\"a\":{\"b\":1},\"c\":2}")))
+    (a2ui--ptr-delete data "/a/b")
+    (should (equal data (a2ui-json-parse "{\"a\":{\"b\":1},\"c\":2}")))
+    (a2ui--ptr-set data "/new/deep" 1)
+    (should (equal data (a2ui-json-parse "{\"a\":{\"b\":1},\"c\":2}")))))
+
+(ert-deftest a2ui-ptr-delete ()
+  (let ((data (a2ui-json-parse "{\"a\":1,\"b\":{\"c\":2},\"d\":[1,2,3]}")))
+    (should (equal (a2ui--ptr-delete data "/a")
+                   (a2ui-json-parse "{\"b\":{\"c\":2},\"d\":[1,2,3]}")))
+    (should (equal (a2ui--ptr-delete data "/b/c")
+                   (a2ui-json-parse "{\"a\":1,\"b\":{},\"d\":[1,2,3]}")))
+    (should (equal (a2ui--ptr-delete data "/d/1")
+                   (a2ui-json-parse "{\"a\":1,\"b\":{\"c\":2},\"d\":[1,3]}")))
+    (should (eq (a2ui--ptr-delete data "") a2ui--null))))
+
+(provide 'a2ui-test)
+;;; a2ui-test.el ends here
