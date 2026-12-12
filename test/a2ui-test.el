@@ -312,5 +312,109 @@
                   "children")
                  '("item" . "/items"))))
 
+;;; Surface state machine
+
+(ert-deftest a2ui-create-surface ()
+  (let* ((conn (a2ui-test--conn))
+         (result (a2ui-handle-message
+                  conn
+                  (a2ui-json-parse "{\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"cat\",\"sendDataModel\":true}}"))))
+    (should (plist-get result :surface))
+    (should (equal (a2ui--surface-id (a2ui--surface-get conn "s1")) "s1"))
+    (should (equal (a2ui--surface-catalog-id (a2ui--surface-get conn "s1")) "cat"))
+    (should (a2ui--surface-send-data-model (a2ui--surface-get conn "s1")))
+    (should (equal (a2ui--connection-surface-order conn) '("s1")))))
+
+(ert-deftest a2ui-duplicate-create-is-integrity-error ()
+  (let* ((conn (a2ui-test--conn))
+         (message (a2ui-json-parse "{\"createSurface\":{\"surfaceId\":\"dup\",\"catalogId\":\"cat\"}}"))
+         (errors nil))
+    (a2ui-handle-message conn message)
+    (let ((a2ui-on-error-functions
+           (list (lambda (_conn plist) (push (plist-get plist :code) errors)))))
+      (a2ui-handle-message conn message))
+    (should (equal errors '("INTEGRITY_ERROR")))))
+
+(ert-deftest a2ui-update-components-before-create-is-progressive ()
+  (let* ((conn (a2ui-test--conn))
+         (result (a2ui-handle-message
+                  conn
+                  (a2ui-json-parse "{\"updateComponents\":{\"surfaceId\":\"early\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"hi\"}]}}"))))
+    (should (plist-get result :surface))
+    (should (a2ui--surface-pending (a2ui--surface-get conn "early")))
+    (should (equal (a2ui--node-type
+                    (gethash "root"
+                             (a2ui--surface-components (a2ui--surface-get conn "early"))))
+                   "Text"))))
+
+(ert-deftest a2ui-update-components-merges-and-marks-dirty ()
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Text\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"Text\",\"text\":\"two\"}]}}"))
+    (let ((result (a2ui-handle-message
+                   conn
+                   (a2ui-json-parse
+                    "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Text\",\"text\":\"changed\"}]}}"))))
+      (should (equal (plist-get result :dirty) '("a")))
+      (should (equal (a2ui--node-prop
+                      (gethash "a"
+                               (a2ui--surface-components (a2ui--surface-get conn "s")))
+                      "text")
+                     '(:lit "changed")))
+      (should (gethash "b"
+                       (a2ui--surface-components (a2ui--surface-get conn "s")))))))
+
+(ert-deftest a2ui-same-components-twice-is-idempotent ()
+  (let* ((conn (a2ui-test--conn))
+         (message (a2ui-json-parse
+                   "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Text\",\"text\":\"one\"}]}}")))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"))
+    (a2ui-handle-message conn message)
+    (should-not (plist-get (a2ui-handle-message conn message) :dirty))))
+
+(ert-deftest a2ui-v08-begin-rendering-sets-root ()
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"surfaceUpdate\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":{\"Text\":{\"text\":\"hi\"}}}]}}"))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"beginRendering\":{\"surfaceId\":\"s\",\"root\":\"root\"}}"))
+    (should (equal (a2ui--surface-root (a2ui--surface-get conn "s")) "root"))
+    (should (equal (a2ui--surface-version (a2ui--surface-get conn "s")) "v0.8"))))
+
+(ert-deftest a2ui-delete-surface ()
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"createSurface\":{\"surfaceId\":\"gone\",\"catalogId\":\"c\"}}"))
+    (should (equal (plist-get (a2ui-handle-message
+                               conn (a2ui-json-parse
+                                     "{\"deleteSurface\":{\"surfaceId\":\"gone\"}}"))
+                              :removed)
+                   "gone"))
+    (should-not (a2ui--surface-get conn "gone"))
+    (should-not (a2ui--connection-surface-order conn))))
+
+(ert-deftest a2ui-unknown-envelope-is-reported ()
+  (let* ((conn (a2ui-test--conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_conn plist) (push (plist-get plist :code) errors)))))
+    (should (null (a2ui-handle-message conn (a2ui-json-parse "{\"somethingNew\":{}}"))))
+    (should (equal errors '("UNKNOWN_MESSAGE")))))
+
+(ert-deftest a2ui-v09-data-update-applies ()
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message conn (a2ui-json-parse
+                               "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"))
+    (let ((result (a2ui-handle-message
+                   conn
+                   (a2ui-json-parse
+                    "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/email\",\"value\":\"a@b\"}}"))))
+      (should (equal (a2ui--surface-data (a2ui--surface-get conn "s"))
+                     (a2ui-json-parse "{\"email\":\"a@b\"}")))
+      (should (plist-get result :data-changed)))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

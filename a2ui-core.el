@@ -475,5 +475,230 @@ Understands v0.8 {\"template\": {...}} and v0.9+ {\"componentId\":
          ((a2ui--jget value "componentId")
           (cons (a2ui--jget value "componentId") (a2ui--jget value "path"))))))))
 
+;;; Session state
+
+(cl-defstruct (a2ui--surface (:constructor a2ui--make-surface))
+  "One A2UI surface."
+  (id nil)
+  (version "v1.0")
+  (catalog-id nil)
+  (send-data-model nil)
+  (components (make-hash-table :test #'equal))
+  (root nil)
+  (data nil)
+  (regions (make-hash-table :test #'equal))
+  (rendered (make-hash-table :test #'equal))
+  (pending nil)
+  (section nil))
+
+(cl-defstruct (a2ui--connection (:constructor a2ui--make-connection))
+  "One client connection and everything rendered from it."
+  (name "a2ui")
+  (kind 'a2a)
+  (version "v1.0")
+  (url nil)
+  (buffer nil)
+  (surfaces (make-hash-table :test #'equal))
+  (surface-order nil)
+  (send nil)
+  (state 'connecting)
+  (task-id nil)
+  (context-id nil)
+  (mcp nil)
+  (log nil)
+  (options nil)
+  (last-error nil)
+  (sse nil)
+  (pending nil)
+  (timer nil))
+
+(defvar a2ui-on-error-functions nil
+  "Functions called as (CONNECTION PLIST) on protocol or transport errors.
+PLIST holds :code, :message and :source.")
+
+(defvar a2ui--current-connection nil
+  "Connection whose buffer is current; buffer-local in the UI.")
+
+(defvar a2ui--current-surface nil
+  "Surface being rendered; buffer-local in the UI.")
+
+(defun a2ui--report-error (connection code message &optional source)
+  "Report CODE and MESSAGE for CONNECTION originating at SOURCE.
+Always calls `a2ui-on-error-functions' and, when CONNECTION is a
+real connection, records the error in its log."
+  (let ((plist (list :code code :message message :source source)))
+    (when (a2ui--connection-p connection)
+      (setf (a2ui--connection-last-error connection) plist)
+      (push (list (float-time) 'error code message)
+            (a2ui--connection-log connection)))
+    (run-hook-with-args 'a2ui-on-error-functions connection plist)
+    plist))
+
+(defun a2ui--connection-live-p (connection)
+  "Return non-nil when CONNECTION can still receive messages."
+  (and connection
+       (not (eq (a2ui--connection-state connection) 'closed))))
+
+(defconst a2ui--root-id "root"
+  "Id of the component that mounts as the surface root.
+v0.8 names it in `beginRendering'; v0.9+ only requires a component
+with this id, so the renderer falls back to it.")
+
+(defun a2ui--surface-effective-root (surface)
+  "Return the id of the root component of SURFACE, or nil."
+  (or (a2ui--surface-root surface)
+      (and (gethash a2ui--root-id (a2ui--surface-components surface))
+           a2ui--root-id)))
+
+(defun a2ui--surface-get (connection id)
+  "Return the surface ID of CONNECTION, or nil."
+  (gethash id (a2ui--connection-surfaces connection)))
+
+(defun a2ui--surface-ensure (connection id &optional version)
+  "Return the surface ID of CONNECTION, creating it when missing.
+A surface created this way is marked pending, because a later
+createSurface may still arrive."
+  (or (a2ui--surface-get connection id)
+      (let ((surface (a2ui--make-surface
+                      :id id
+                      :pending t
+                      :version (or version
+                                   (a2ui--connection-version connection)))))
+        (puthash id surface (a2ui--connection-surfaces connection))
+        (setf (a2ui--connection-surface-order connection)
+              (append (a2ui--connection-surface-order connection) (list id)))
+        surface)))
+
+(defun a2ui--surface-sample (surface)
+  "Return a hash of component id to (TYPE . PROPS) for SURFACE."
+  (let ((sample (make-hash-table :test #'equal)))
+    (maphash (lambda (id node)
+               (puthash id (cons (a2ui--node-type node)
+                                 (a2ui--node-props node))
+                        sample))
+             (a2ui--surface-components surface))
+    sample))
+
+(defun a2ui--surface-set-components (surface components version)
+  "Merge COMPONENTS of VERSION into SURFACE.
+Return the ids whose type or properties changed, so the caller can
+patch only those regions."
+  (let ((before (a2ui--surface-sample surface))
+        (changed nil))
+    (dolist (raw (append components nil))
+      (let* ((node (a2ui--normalize-component version raw))
+             (id (a2ui--node-id node)))
+        (when id
+          (puthash id node (a2ui--surface-components surface))
+          (unless (equal (gethash id before)
+                         (cons (a2ui--node-type node) (a2ui--node-props node)))
+            (push id changed)))))
+    (nreverse changed)))
+
+(defun a2ui--surface-apply-ops (surface ops)
+  "Apply data OPS to SURFACE; return non-nil when the data changed."
+  (let ((old (a2ui--surface-data surface))
+        (new (a2ui--apply-ops (a2ui--surface-data surface) ops)))
+    (if (equal old new)
+        nil
+      (setf (a2ui--surface-data surface) new)
+      t)))
+
+(defun a2ui--handle-create-surface (connection payload version)
+  "Handle createSurface (v0.9+) or beginRendering (v0.8) PAYLOAD."
+  (let* ((id (a2ui--jget payload "surfaceId"))
+         (existing (a2ui--surface-get connection id)))
+    (cond
+     ((and existing (not (a2ui--surface-pending existing)))
+      (a2ui--report-error connection "INTEGRITY_ERROR"
+                          (format "Surface %s already exists" id)
+                          'create-surface)
+      nil)
+     (t
+      (let ((surface (a2ui--surface-ensure connection id version)))
+        (setf (a2ui--surface-pending surface) nil)
+        (setf (a2ui--surface-version surface) version)
+        (when (a2ui--jhas payload "catalogId")
+          (setf (a2ui--surface-catalog-id surface)
+                (a2ui--jget payload "catalogId")))
+        (when (a2ui--jhas payload "sendDataModel")
+          (setf (a2ui--surface-send-data-model surface)
+                (a2ui--jget payload "sendDataModel")))
+        (when (a2ui--jhas payload "root")
+          (setf (a2ui--surface-root surface) (a2ui--jget payload "root")))
+        ;; v1.0 may carry the whole surface in one message; data first.
+        (when (a2ui--jhas payload "dataModel")
+          (a2ui--surface-apply-ops
+           surface (list (list 'set "" (a2ui--jget payload "dataModel")))))
+        (when (a2ui--jhas payload "components")
+          (a2ui--surface-set-components
+           surface (a2ui--jget payload "components") version))
+        (list :surface surface :redraw id))))))
+
+(defun a2ui--handle-update-components (connection payload version)
+  "Handle updateComponents (v0.9+) or surfaceUpdate (v0.8) PAYLOAD."
+  (let* ((id (a2ui--jget payload "surfaceId"))
+         (surface (a2ui--surface-ensure connection id version))
+         (changed (a2ui--surface-set-components
+                   surface (a2ui--jget payload "components") version)))
+    (list :surface surface :dirty changed)))
+
+(defun a2ui--handle-update-data (connection payload version)
+  "Handle dataModelUpdate (v0.8) or updateDataModel (v0.9+) PAYLOAD."
+  (let* ((id (a2ui--jget payload "surfaceId"))
+         (surface (a2ui--surface-ensure connection id version))
+         (changed (a2ui--surface-apply-ops
+                   surface (a2ui--data-ops version payload))))
+    (list :surface surface :data-changed changed)))
+
+(defun a2ui--handle-delete-surface (connection payload)
+  "Handle deleteSurface PAYLOAD."
+  (let ((id (a2ui--jget payload "surfaceId")))
+    (remhash id (a2ui--connection-surfaces connection))
+    (setf (a2ui--connection-surface-order connection)
+          (seq-remove (lambda (each) (equal each id))
+                      (a2ui--connection-surface-order connection)))
+    (list :removed id :redraw id)))
+
+(defun a2ui-handle-message (connection message &optional transport-version)
+  "Apply MESSAGE received by CONNECTION.
+TRANSPORT-VERSION is the version negotiated with the server.  Return
+a plist with :surface, :dirty (component ids to patch), :redraw
+(surface id to redraw), :data-changed and :removed."
+  (let ((version (or (a2ui-detect-version message transport-version)
+                     (a2ui--connection-version connection)))
+        (envelope nil))
+    (cond
+     ((a2ui--jhas message "createSurface")
+      (setq envelope (cons 'create-surface (a2ui--jget message "createSurface"))))
+     ((a2ui--jhas message "beginRendering")
+      (setq envelope (cons 'create-surface (a2ui--jget message "beginRendering"))))
+     ((a2ui--jhas message "updateComponents")
+      (setq envelope (cons 'update-components
+                           (a2ui--jget message "updateComponents"))))
+     ((a2ui--jhas message "surfaceUpdate")
+      (setq envelope (cons 'update-components (a2ui--jget message "surfaceUpdate"))))
+     ((a2ui--jhas message "updateDataModel")
+      (setq envelope (cons 'update-data (a2ui--jget message "updateDataModel"))))
+     ((a2ui--jhas message "dataModelUpdate")
+      (setq envelope (cons 'update-data (a2ui--jget message "dataModelUpdate"))))
+     ((a2ui--jhas message "deleteSurface")
+      (setq envelope (cons 'delete-surface (a2ui--jget message "deleteSurface")))))
+    (pcase (car envelope)
+      ('create-surface
+       (a2ui--handle-create-surface connection (cdr envelope) version))
+      ('update-components
+       (a2ui--handle-update-components connection (cdr envelope) version))
+      ('update-data
+       (a2ui--handle-update-data connection (cdr envelope) version))
+      ('delete-surface
+       (a2ui--handle-delete-surface connection (cdr envelope)))
+      (_
+       (a2ui--report-error connection "UNKNOWN_MESSAGE"
+                           (format "Unknown A2UI envelope: %s"
+                                   (string-join (mapcar #'car message) ", "))
+                           'protocol)
+       nil))))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here
