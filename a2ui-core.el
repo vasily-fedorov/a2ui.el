@@ -647,9 +647,11 @@ patch only those regions."
   "Handle dataModelUpdate (v0.8) or updateDataModel (v0.9+) PAYLOAD."
   (let* ((id (a2ui--jget payload "surfaceId"))
          (surface (a2ui--surface-ensure connection id version))
-         (changed (a2ui--surface-apply-ops
-                   surface (a2ui--data-ops version payload))))
-    (list :surface surface :data-changed changed)))
+         (ops (a2ui--data-ops version payload))
+         (changed (a2ui--surface-apply-ops surface ops)))
+    (list :surface surface
+          :data-changed changed
+          :paths (mapcar #'cadr ops))))
 
 (defun a2ui--handle-delete-surface (connection payload)
   "Handle deleteSurface PAYLOAD."

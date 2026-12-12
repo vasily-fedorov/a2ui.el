@@ -358,7 +358,9 @@ Return the applied results."
     results))
 
 (defun a2ui--apply-result-now (result)
-  "Apply one RESULT inside the rendering buffer."
+  "Apply one RESULT inside the rendering buffer.
+Nodes listed in :dirty are patched in place; after a data change the
+nodes bound to the changed paths are patched instead."
   (let ((surface (plist-get result :surface))
         (removed (plist-get result :removed)))
     (cond
@@ -366,8 +368,119 @@ Return the applied results."
       (a2ui-render-connection a2ui--current-connection))
      ((plist-get result :redraw)
       (when surface (a2ui--redraw-surface surface)))
-     ((or (plist-get result :dirty) (plist-get result :data-changed))
-      (when surface (a2ui--redraw-surface surface))))))
+     (surface
+      (let ((mark (a2ui--save-focus surface))
+            (roots (a2ui--dirty-roots surface (plist-get result :dirty))))
+        (cond
+         (roots
+          (dolist (id roots)
+            (a2ui--patch-node surface id)))
+         ((and (plist-get result :data-changed) (plist-get result :paths))
+          (dolist (id (seq-uniq
+                       (mapcan (lambda (path)
+                                 (a2ui-bindings-referencing surface path))
+                               (plist-get result :paths))))
+            (a2ui--patch-node surface id))))
+        (a2ui--restore-focus mark surface))))))
+
+;;;; Parents, dirty roots and patching
+
+(defconst a2ui--parent-props
+  '("children" "child" "tabItems" "trigger" "content"
+    "entryPointChild" "contentChild")
+  "Properties that can carry child component references.")
+
+(defun a2ui--surface-parents (surface)
+  "Return a hash mapping child component id to parent id for SURFACE."
+  (let ((parents (make-hash-table :test #'equal))
+        (components (a2ui--surface-components surface)))
+    (maphash
+     (lambda (id node)
+       (dolist (prop a2ui--parent-props)
+         (let ((value (a2ui--unwrap-raw (a2ui--node-prop node prop))))
+           (cond
+            ((and (stringp value) (gethash value components))
+             (unless (gethash value parents)
+               (puthash value id parents)))
+            ((vectorp value)
+             (dolist (child (append value nil))
+               (when (and (stringp child) (gethash child components))
+                 (unless (gethash child parents)
+                   (puthash child id parents)))))
+            (t
+             (let ((template (a2ui--child-template node prop)))
+               (when template
+                 (unless (gethash (car template) parents)
+                   (puthash (car template) id parents)))))))))
+     components)
+    parents))
+
+(defun a2ui--has-dirty-ancestor (parents id dirty)
+  "Return non-nil when ID has an ancestor listed in DIRTY."
+  (let ((parent (gethash id parents))
+        (found nil))
+    (while (and parent (not found))
+      (if (member parent dirty)
+          (setq found t)
+        (setq parent (gethash parent parents))))
+    found))
+
+(defun a2ui--dirty-roots (surface ids)
+  "Return the ids of IDS that have no ancestor in IDS.
+Re-rendering the topmost node also refreshes its descendants."
+  (let ((parents (a2ui--surface-parents surface))
+        (ids (seq-uniq ids)))
+    (seq-filter (lambda (id) (not (a2ui--has-dirty-ancestor parents id ids)))
+                ids)))
+
+(defun a2ui--node-region (surface id)
+  "Return the (START . END) marker pair recorded for ID, or nil."
+  (let ((region (gethash id (a2ui--surface-regions surface))))
+    (and region
+         (marker-position (car region))
+         (marker-position (cdr region))
+         region)))
+
+(defun a2ui--save-focus (surface)
+  "Return (ID . OFFSET) of the node at point in SURFACE, or nil."
+  (let ((id (get-text-property (point) 'a2ui-node)))
+    (when id
+      (let ((region (gethash id (a2ui--surface-regions
+                                 (or surface a2ui--current-surface)))))
+        (when (and region (marker-position (car region)))
+          (cons id (- (point) (marker-position (car region)))))))))
+
+(defun a2ui--restore-focus (mark &optional surface)
+  "Move point to MARK, a (ID . OFFSET) pair."
+  (when mark
+    (let* ((region (gethash (car mark)
+                            (a2ui--surface-regions
+                             (or surface a2ui--current-surface))))
+           (start (and region (marker-position (car region))))
+           (end (and region (marker-position (cdr region)))))
+      (when start
+        (goto-char (min (+ start (cdr mark)) (max start (1- (or end start)))))))))
+
+(defun a2ui--patch-node (surface id)
+  "Re-render component ID of SURFACE in place.
+Return non-nil when the node was patched.  Falls back to redrawing
+the whole surface when the node has no recorded region.  The current
+surface and connection are bound here, because widget callbacks and
+timers reach this function outside a full render."
+  (let ((region (a2ui--node-region surface id)))
+    (if (null region)
+        (progn (a2ui--redraw-surface surface) t)
+      (let ((inhibit-read-only t)
+            (inhibit-modification-hooks t)
+            (a2ui--current-surface surface)
+            (start (car region))
+            (end (cdr region)))
+        (goto-char start)
+        (delete-region start end)
+        (a2ui--widget-reset)
+        (a2ui--render-node a2ui--current-connection surface id nil)
+        (widget-setup)
+        t))))
 
 (provide 'a2ui-render)
 ;;; a2ui-render.el ends here

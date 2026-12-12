@@ -774,5 +774,121 @@
     (a2ui-unregister-component "TestBox")
     (a2ui-unregister-component "Field")))
 
+;;; Incremental patching and focus
+
+(defun a2ui-test--apply (connection message)
+  "Apply and render MESSAGE on CONNECTION.
+`a2ui-handle-message' only computes a result; the renderer applies it
+through `a2ui-apply-result', so tests must do both."
+  (a2ui-apply-result connection
+                     (a2ui-handle-message
+                      connection (a2ui-json-parse message))))
+
+(defun a2ui-test--register-probes ()
+  "Register a leaf and a container used by patching tests."
+  (a2ui-register-component
+   "Probe" (lambda (node _context _surface)
+             (insert "probe:" (format "%s" (a2ui-resolve-value
+                                            (a2ui--node-prop node "label"))))))
+  (a2ui-register-component
+   "TestColumn" (lambda (node _context surface)
+                  (a2ui--render-children node "children" surface nil))))
+
+(ert-deftest a2ui-patch-only-dirty-region ()
+  (unwind-protect
+      (progn
+        (a2ui-test--register-probes)
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"one\"},{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"two\"}]}}")
+          (with-current-buffer buffer
+            (should (string-match-p "probe:two" (buffer-string)))
+            (let* ((surface (a2ui--surface-get conn "s"))
+                   (region (a2ui--node-region surface "b"))
+                   (start (marker-position (car region))))
+              ;; Mark the untouched sibling; patching "a" must not
+              ;; erase it.  Property changes must ignore widget
+              ;; modification hooks, or they look like user edits.
+              (let ((inhibit-modification-hooks t))
+                (put-text-property start (1+ start) 'a2ui-probe t))
+              (a2ui-test--apply
+               conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}")
+              (should (string-match-p "probe:ONE" (buffer-string)))
+              (should (string-match-p "probe:two" (buffer-string)))
+              (should (get-text-property start 'a2ui-probe))))))
+    (a2ui-unregister-component "Probe")
+    (a2ui-unregister-component "TestColumn")))
+
+(ert-deftest a2ui-dirty-roots-collapse-to-ancestor ()
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v0.9")))
+    (a2ui--surface-set-components
+     surface
+     (a2ui-json-parse "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"mid\"]},{\"id\":\"mid\",\"component\":\"Column\",\"children\":[\"leaf\"]},{\"id\":\"leaf\",\"component\":\"Text\",\"text\":\"x\"}]")
+     "v0.9")
+    (should (equal (a2ui--dirty-roots surface '("leaf")) '("leaf")))
+    (should (equal (a2ui--dirty-roots surface '("leaf" "mid")) '("mid")))
+    (should (equal (a2ui--dirty-roots surface '("root" "leaf")) '("root")))))
+
+(ert-deftest a2ui-patch-restores-focus ()
+  (unwind-protect
+      (progn
+        (a2ui-test--register-probes)
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"one\"},{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"two\"}]}}")
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (should (search-forward "probe:two" nil t))
+            (goto-char (match-beginning 0))
+            (let ((before (point)))
+              (a2ui-test--apply
+               conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}")
+              (should (equal (point) before))))))
+    (a2ui-unregister-component "Probe")
+    (a2ui-unregister-component "TestColumn")))
+
+(ert-deftest a2ui-data-update-patches-bound-nodes ()
+  (unwind-protect
+      (progn
+        (a2ui-test--register-probes)
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":{\"path\":\"/greeting\"}}]}}")
+          (with-current-buffer buffer
+            (should (string-match-p "probe:nil" (buffer-string))))
+          (a2ui-test--apply
+           conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/\",\"value\":{\"greeting\":\"hello\"}}}")
+          (with-current-buffer buffer
+            (should (string-match-p "probe:hello" (buffer-string))))))
+    (a2ui-unregister-component "Probe")
+    (a2ui-unregister-component "TestColumn")))
+
+(ert-deftest a2ui-data-update-reports-paths ()
+  ;; This one inspects the result plist directly, so it must not use the
+  ;; rendering helper.
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message
+     conn (a2ui-json-parse
+           "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"))
+    (should (equal (plist-get
+                    (a2ui-handle-message
+                     conn (a2ui-json-parse
+                           "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/user/name\",\"value\":\"Bob\"}}"))
+                    :paths)
+                   '("/user/name")))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
