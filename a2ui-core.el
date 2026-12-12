@@ -942,5 +942,78 @@ carries `supportedCatalogIds' and `inlineCatalogs'."
                      (cons "inlineCatalogs" (a2ui--inline-catalogs))))))
      versions)))
 
+;;; Actions
+
+(defvar a2ui-local-action-functions nil
+  "Alist of action name to a function called as (FN SURFACE CONTEXT).
+Actions listed here run locally and are not sent to the server.")
+
+(defun a2ui-format-timestamp ()
+  "Return the current UTC time as an ISO 8601 string with a Z suffix."
+  (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))
+
+(defun a2ui--resolve-context-value (value context-path surface)
+  "Resolve a context VALUE, which may be a path binding or a literal."
+  (if (and (a2ui--jobject-p value)
+           (or (a2ui--jhas value "path") (a2ui--jhas value "@path")))
+      (a2ui-resolve-value (a2ui--normalize-value "v0.9" value)
+                          context-path surface)
+    value))
+
+(defun a2ui--action-context (raw context-path surface)
+  "Normalize the component action context RAW into an object.
+v0.8 uses an array of {key, value}; v0.9+ uses an object.  Both
+resolve path bindings against SURFACE."
+  (cond
+   ((null raw) nil)
+   ((vectorp raw)
+    (mapcar (lambda (item)
+              (cons (a2ui--jget item "key")
+                    (a2ui--resolve-context-value (a2ui--jget item "value")
+                                                 context-path surface)))
+            (append raw nil)))
+   ((a2ui--jobject-p raw)
+    (mapcar (lambda (cell)
+              (cons (car cell)
+                    (a2ui--resolve-context-value (cdr cell) context-path surface)))
+            raw))
+   (t nil)))
+
+(defun a2ui--action-envelope (version payload)
+  "Return the wire envelope for ACTION PAYLOAD of VERSION.
+v0.8 sends `userAction'; v0.9 and v1.0 send `action'."
+  (let ((body (list (cons "name" (a2ui--jget payload "name"))
+                    (cons "surfaceId" (a2ui--jget payload "surfaceId"))
+                    (cons "sourceComponentId" (a2ui--jget payload "sourceComponentId"))
+                    (cons "timestamp" (or (a2ui--jget payload "timestamp")
+                                          (a2ui-format-timestamp)))
+                    (cons "context" (or (a2ui--jget payload "context") nil)))))
+    (list (cons (if (equal version "v0.8") "userAction" "action") body))))
+
+(defun a2ui-dispatch-action (source-id action-name &optional action-context)
+  "Dispatch ACTION-NAME from component SOURCE-ID.
+ACTION-CONTEXT is the raw component context.  Returns the sent
+envelope, or nil when the action ran locally.  A local action is
+looked up in `a2ui-local-action-functions' first."
+  (let* ((connection a2ui--current-connection)
+         (surface a2ui--current-surface)
+         (local (assoc action-name a2ui-local-action-functions))
+         (context (a2ui--action-context
+                   action-context nil (or surface (a2ui--surface-current)))))
+    (if local
+        (progn
+          (funcall (cdr local) surface context)
+          nil)
+      (let* ((payload (list (cons "name" action-name)
+                            (cons "surfaceId" (a2ui--surface-id surface))
+                            (cons "sourceComponentId" source-id)
+                            (cons "context" context)))
+             (envelope (a2ui--action-envelope
+                        (a2ui--surface-version surface) payload))
+             (send (a2ui--connection-send connection)))
+        (when send
+          (funcall send envelope))
+        envelope))))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here

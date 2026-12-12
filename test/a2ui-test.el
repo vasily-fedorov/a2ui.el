@@ -560,5 +560,72 @@
   (dolist (version '("v0.8" "v0.9" "v0.9.1" "v1.0"))
     (should (cdr (assoc version a2ui-standard-catalog-ids)))))
 
+;;; Actions
+
+(ert-deftest a2ui-action-envelope-v08 ()
+  (let* ((payload (a2ui-json-parse "{\"name\":\"sign_in\",\"surfaceId\":\"s\",\"sourceComponentId\":\"btn\",\"context\":{\"email\":\"a@b\"}}"))
+         (envelope (a2ui--action-envelope "v0.8" payload))
+         (body (a2ui--jget envelope "userAction")))
+    (should (a2ui--jhas envelope "userAction"))
+    (should-not (a2ui--jhas envelope "action"))
+    (should (equal (a2ui--jget body "name") "sign_in"))
+    (should (equal (a2ui--jget body "sourceComponentId") "btn"))
+    (should (stringp (a2ui--jget body "timestamp")))
+    (should (a2ui--jhas body "context"))))
+
+(ert-deftest a2ui-action-envelope-v09-and-v10 ()
+  (dolist (version '("v0.9" "v0.9.1" "v1.0"))
+    (let* ((payload (a2ui-json-parse "{\"name\":\"sign_in\",\"surfaceId\":\"s\",\"sourceComponentId\":\"btn\",\"context\":{}}"))
+           (envelope (a2ui--action-envelope version payload)))
+      (should (a2ui--jhas envelope "action"))
+      (should-not (a2ui--jhas envelope "userAction"))
+      (should (equal (a2ui--jget (a2ui--jget envelope "action") "name") "sign_in")))))
+
+(ert-deftest a2ui-action-context-array-form ()
+  (let ((surface (a2ui-test--surface (a2ui-json-parse "{\"email\":\"a@b\"}"))))
+    (should (equal (a2ui--action-context
+                    (a2ui-json-parse "[{\"key\":\"email\",\"value\":{\"path\":\"/email\"}},{\"key\":\"static\",\"value\":\"x\"}]")
+                    nil surface)
+                   (a2ui-json-parse "{\"email\":\"a@b\",\"static\":\"x\"}")))))
+
+(ert-deftest a2ui-action-context-object-form ()
+  (let ((surface (a2ui-test--surface (a2ui-json-parse "{\"email\":\"a@b\"}"))))
+    (should (equal (a2ui--action-context
+                    (a2ui-json-parse "{\"email\":{\"path\":\"/email\"}}")
+                    nil surface)
+                   (a2ui-json-parse "{\"email\":\"a@b\"}")))))
+
+(ert-deftest a2ui-dispatch-action-sends-envelope ()
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v0.9"))
+         (sent nil)
+         (a2ui--current-connection conn)
+         (a2ui--current-surface surface))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta) (push envelope sent)))
+    (let ((envelope (a2ui-dispatch-action "btn" "sign_in" (a2ui-json-parse "{\"email\":\"x\"}"))))
+      (should (equal envelope (car sent)))
+      (should (equal (a2ui--jget (a2ui--jget envelope "action") "sourceComponentId")
+                     "btn")))))
+
+(ert-deftest a2ui-dispatch-local-action-does-not-send ()
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v0.9"))
+         (sent nil)
+         (called nil)
+         (a2ui--current-connection conn)
+         (a2ui--current-surface surface)
+         (a2ui-local-action-functions
+          (list (cons "noop" (lambda (_surface _context) (setq called t))))))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta) (push envelope sent)))
+    (should-not (a2ui-dispatch-action "btn" "noop" nil))
+    (should called)
+    (should-not sent)))
+
+(ert-deftest a2ui-format-timestamp-is-utc ()
+  (should (string-match-p "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9]\\{2\\}:[0-9]\\{2\\}:[0-9]\\{2\\}Z\\'"
+                          (a2ui-format-timestamp))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
