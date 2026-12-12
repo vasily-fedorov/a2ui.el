@@ -195,5 +195,122 @@
          (once (a2ui--apply-ops nil ops)))
     (should (equal (a2ui--apply-ops once ops) once))))
 
+;;; Version detection and normalization
+
+(ert-deftest a2ui-version-from-extension-uri ()
+  (should (equal (a2ui-version-from-extension-uri
+                  "https://a2ui.org/a2a-extension/a2ui/v0.8") "v0.8"))
+  (should (equal (a2ui-version-from-extension-uri
+                  "https://a2ui.org/a2a-extension/a2ui/v1.0") "v1.0"))
+  (should-not (a2ui-version-from-extension-uri "https://example.com/other")))
+
+(ert-deftest a2ui-normalize-version ()
+  (should (equal (a2ui-normalize-version "v0.9") "v0.9"))
+  (should (equal (a2ui-normalize-version "0.9") "v0.9"))
+  (should (equal (a2ui-normalize-version "1.0") "v1.0"))
+  (should (equal (a2ui-normalize-version "v0.9.1") "v0.9.1"))
+  (should-not (a2ui-normalize-version "0.10")))
+
+(ert-deftest a2ui-detect-version-by-shape ()
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"surfaceUpdate\":{\"surfaceId\":\"s\"}}"))
+                 "v0.8"))
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"beginRendering\":{\"surfaceId\":\"s\"}}"))
+                 "v0.8"))
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"createSurface\":{\"surfaceId\":\"s\"}}"))
+                 "v0.9"))
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"callRendererFunction\":{\"surfaceId\":\"s\"}}"))
+                 "v1.0")))
+
+(ert-deftest a2ui-detect-version-envelope-field-wins ()
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"version\":\"v0.9\",\"createSurface\":{\"surfaceId\":\"login\"}}"))
+                 "v0.9"))
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s\"}}"))
+                 "v1.0")))
+
+(ert-deftest a2ui-detect-version-fallback-and-at-path ()
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"updateComponents\":{\"surfaceId\":\"s\"}}")
+                  "v0.9.1")
+                 "v0.9.1"))
+  (should (equal (a2ui-detect-version
+                  (a2ui-json-parse "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"t\",\"component\":\"Text\",\"text\":{\"@path\":\"/x\"}}]}}"))
+                 "v1.0"))
+  (should-not (a2ui-detect-version (a2ui-json-parse "{\"other\":{}}"))))
+
+(ert-deftest a2ui-normalize-value ()
+  (should (equal (a2ui--normalize-value "v0.9" "plain") '(:lit "plain")))
+  (should (equal (a2ui--normalize-value
+                  "v0.9" (a2ui-json-parse "{\"path\":\"/email\"}"))
+                 '(:path "/email")))
+  (should (equal (a2ui--normalize-value
+                  "v1.0" (a2ui-json-parse "{\"@path\":\"/email\"}"))
+                 '(:path "/email")))
+  (should (equal (a2ui--normalize-value
+                  "v0.8" (a2ui-json-parse "{\"literalString\":\"hi\"}"))
+                 '(:lit "hi")))
+  (should (equal (a2ui--normalize-value
+                  "v1.0" (a2ui-json-parse "{\"@call\":\"required\",\"args\":{}}"))
+                 (list :call "required" (a2ui-json-parse "{}"))))
+  (should (equal (a2ui--normalize-value "v0.9" (a2ui-json-parse "[1,2]"))
+                 (list :raw (a2ui-json-parse "[1,2]")))))
+
+(ert-deftest a2ui-normalize-component-v08 ()
+  (let ((node (a2ui--normalize-component
+               "v0.8"
+               (a2ui-json-parse "{\"id\":\"title\",\"component\":{\"Text\":{\"text\":{\"path\":\"/title\"},\"usageHint\":\"h2\"}}}"))))
+    (should (equal (a2ui--node-id node) "title"))
+    (should (equal (a2ui--node-type node) "Text"))
+    (should (equal (a2ui--node-prop node "text") '(:path "/title")))
+    (should (equal (a2ui--node-prop node "usageHint") '(:lit "h2")))))
+
+(ert-deftest a2ui-normalize-component-v09 ()
+  (let ((node (a2ui--normalize-component
+               "v0.9"
+               (a2ui-json-parse "{\"id\":\"emailField\",\"component\":\"TextField\",\"label\":\"Email\",\"value\":{\"path\":\"/email\"},\"variant\":\"obscured\"}"))))
+    (should (equal (a2ui--node-type node) "TextField"))
+    (should (equal (a2ui--node-prop node "label") '(:lit "Email")))
+    (should (equal (a2ui--node-prop node "value") '(:path "/email")))
+    (should-not (a2ui--node-prop node "id"))))
+
+(ert-deftest a2ui-child-ids ()
+  (should (equal (a2ui--child-ids
+                  (a2ui--normalize-component
+                   "v0.8"
+                   (a2ui-json-parse "{\"id\":\"c\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"a\",\"b\"]}}}}"))
+                  "children")
+                 '("a" "b")))
+  (should (equal (a2ui--child-ids
+                  (a2ui--normalize-component
+                   "v0.9"
+                   (a2ui-json-parse "{\"id\":\"c\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]}"))
+                  "children")
+                 '("a" "b")))
+  (should (equal (a2ui--child-ids
+                  (a2ui--normalize-component
+                   "v0.9"
+                   (a2ui-json-parse "{\"id\":\"c\",\"component\":\"Column\",\"children\":{\"array\":[\"a\"]}}"))
+                  "children")
+                 '("a"))))
+
+(ert-deftest a2ui-child-template ()
+  (should (equal (a2ui--child-template
+                  (a2ui--normalize-component
+                   "v0.8"
+                   (a2ui-json-parse "{\"id\":\"l\",\"component\":{\"List\":{\"children\":{\"template\":{\"componentId\":\"item\",\"dataBinding\":\"/items\"}}}}}"))
+                  "children")
+                 '("item" . "/items")))
+  (should (equal (a2ui--child-template
+                  (a2ui--normalize-component
+                   "v0.9"
+                   (a2ui-json-parse "{\"id\":\"l\",\"component\":\"List\",\"children\":{\"componentId\":\"item\",\"path\":\"/items\"}}"))
+                  "children")
+                 '("item" . "/items"))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

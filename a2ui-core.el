@@ -310,5 +310,170 @@ CONTENTS is a JSON array, so a vector; a list is accepted too."
       ('delete (setq data (a2ui--ptr-delete data (nth 1 op))))
       (_ (error "Unknown data operation: %S" op)))))
 
+;;; Protocol versions
+
+(defconst a2ui-extension-uri-prefix "https://a2ui.org/a2a-extension/a2ui/"
+  "Prefix of versioned A2UI A2A extension URIs.
+The version string follows the trailing slash, so the full URI is
+this prefix concatenated with \"v0.9\" and the like.")
+
+(defconst a2ui-known-versions '("v0.8" "v0.9" "v0.9.1" "v1.0")
+  "Protocol versions this client understands.")
+
+(defconst a2ui-version-priority '("v1.0" "v0.9.1" "v0.9" "v0.8")
+  "Preference order when a server advertises several versions.")
+
+(defconst a2ui--v08-keys '("surfaceUpdate" "beginRendering" "dataModelUpdate")
+  "Envelope keys that only exist in v0.8.")
+
+(defconst a2ui--v09-keys '("createSurface" "updateComponents" "updateDataModel")
+  "Envelope keys introduced in v0.9.")
+
+(defconst a2ui--v10-keys '("callRendererFunction" "agentFunctionResponse")
+  "Envelope keys introduced in v1.0.")
+
+(defun a2ui-version-from-extension-uri (uri)
+  "Return the protocol version encoded in extension URI, or nil."
+  (when (and (stringp uri) (string-prefix-p a2ui-extension-uri-prefix uri))
+    (a2ui-normalize-version
+     (substring uri (length a2ui-extension-uri-prefix)))))
+
+(defun a2ui-normalize-version (string)
+  "Return STRING as a known version string, or nil."
+  (when (stringp string)
+    (let ((version (if (string-prefix-p "v" string) string (concat "v" string))))
+      (and (member version a2ui-known-versions) version))))
+
+(defun a2ui--has-at-key-p (value)
+  "Return non-nil when VALUE contains an object key starting with @.
+v1.0 reserves that namespace for system bindings and envelope keys."
+  (cond
+   ((vectorp value) (seq-some #'a2ui--has-at-key-p (append value nil)))
+   ((a2ui--jobject-p value)
+    (seq-some (lambda (cell)
+                (or (string-prefix-p "@" (car cell))
+                    (a2ui--has-at-key-p (cdr cell))))
+              value))
+   (t nil)))
+
+(defun a2ui--v10-shape-p (message)
+  "Return non-nil when MESSAGE uses v1.0 shapes.
+The @ keys can sit deep inside a component, so the whole message is
+scanned rather than only its top level."
+  (or (seq-some (lambda (key) (a2ui--jhas message key)) a2ui--v10-keys)
+      (a2ui--has-at-key-p message)))
+
+(defun a2ui-detect-version (message &optional fallback)
+  "Return the protocol version of MESSAGE, or FALLBACK.
+The envelope `version' field wins, then the envelope shape."
+  (let ((version (a2ui-normalize-version (a2ui--jget message "version")))
+        (keys (and (listp message) (mapcar #'car message))))
+    (or version
+        (cond
+         ((seq-some (lambda (key) (member key keys)) a2ui--v08-keys) "v0.8")
+         ((a2ui--v10-shape-p message) "v1.0")
+         ((seq-some (lambda (key) (member key keys)) a2ui--v09-keys)
+          (or fallback "v0.9"))
+         (t fallback)))))
+
+;;; IR normalization
+;;
+;; A node is a plist (:id ID :type TYPE :props ALIST :raw ALIST).  A
+;; property value is (:lit V), (:path PTR), (:call NAME ARGS) or
+;; (:raw OBJ).  Component definitions from every dialect normalize to
+;; this one shape.
+
+(defun a2ui--normalize-value (version value)
+  "Return VALUE normalized to an IR value form for VERSION."
+  (ignore version)
+  (cond
+   ((a2ui--jobject-p value)
+    (let ((path (or (a2ui--jget value "@path") (a2ui--jget value "path")))
+          (call (or (a2ui--jget value "@call") (a2ui--jget value "call"))))
+      (cond
+       ((and (stringp path) (= 1 (length value))) (list :path path))
+       ((stringp call) (list :call call (a2ui--jget value "args")))
+       ((a2ui--jhas value "literalString")
+        (list :lit (a2ui--jget value "literalString")))
+       ((a2ui--jhas value "literalNumber")
+        (list :lit (a2ui--jget value "literalNumber")))
+       ((a2ui--jhas value "literalBoolean")
+        (list :lit (a2ui--jget value "literalBoolean")))
+       ((a2ui--jhas value "literalArray")
+        (list :lit (a2ui--jget value "literalArray")))
+       (t (list :raw value)))))
+   ((vectorp value) (list :raw value))
+   (t (list :lit value))))
+
+(defun a2ui--normalize-props (version props)
+  "Return PROPS with every value normalized for VERSION."
+  (mapcar (lambda (cell)
+            (cons (car cell) (a2ui--normalize-value version (cdr cell))))
+          (if (a2ui--jobject-p props) props nil)))
+
+(defun a2ui--normalize-component (version raw)
+  "Return the IR node of RAW component definition written for VERSION."
+  (let ((id (a2ui--jget raw "id"))
+        (component (a2ui--jget raw "component"))
+        (type nil)
+        (props nil))
+    (cond
+     ((a2ui--jobject-p component)
+      (setq type (car (car component)))
+      (setq props (cdr (car component))))
+     ((stringp component)
+      (setq type component)
+      (setq props (a2ui--alist-remove '("id" "component") raw)))
+     (t
+      (setq props raw)))
+    (list :id id
+          :type type
+          :props (a2ui--normalize-props version props)
+          :raw raw)))
+
+(defun a2ui--node-id (node) (plist-get node :id))
+(defun a2ui--node-type (node) (plist-get node :type))
+(defun a2ui--node-props (node) (plist-get node :props))
+(defun a2ui--node-raw (node) (plist-get node :raw))
+
+(defun a2ui--node-prop (node key)
+  "Return the normalized property KEY of NODE, or nil."
+  (cdr (assoc key (a2ui--node-props node))))
+
+(defun a2ui--unwrap-raw (value)
+  "Return the payload of VALUE, unwrapping a raw form."
+  (if (and (listp value) (eq (car value) :raw)) (cadr value) value))
+
+(defun a2ui--child-ids (node prop)
+  "Return static child ids of NODE stored under PROP.
+Understands a bare array, {\"array\": [...]} and
+{\"explicitList\": [...]}."
+  (let* ((value (a2ui--unwrap-raw (a2ui--node-prop node prop)))
+         (list (cond
+                ((vectorp value) value)
+                ((a2ui--jobject-p value)
+                 (or (a2ui--jget value "array")
+                     (a2ui--jget value "explicitList")))
+                (t nil))))
+    (and (vectorp list) (append list nil))))
+
+(defun a2ui--child-template (node prop)
+  "Return (COMPONENT-ID . PATH) when NODE uses a list template.
+Understands v0.8 {\"template\": {...}} and v0.9+ {\"componentId\":
+..., \"path\": ...}; returns nil for static children."
+  (let ((value (a2ui--unwrap-raw (a2ui--node-prop node prop))))
+    (when (a2ui--jobject-p value)
+      (let ((template (a2ui--jget value "template")))
+        (cond
+         ;; A missing template reads as nil, which `a2ui--jobject-p'
+         ;; also accepts (JSON {} parses to nil), so test it first.
+         ((and template (a2ui--jobject-p template))
+          (let ((id (a2ui--jget template "componentId"))
+                (path (or (a2ui--jget template "dataBinding")
+                          (a2ui--jget template "path"))))
+            (and id (cons id path))))
+         ((a2ui--jget value "componentId")
+          (cons (a2ui--jget value "componentId") (a2ui--jget value "path"))))))))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here
