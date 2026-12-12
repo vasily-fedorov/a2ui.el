@@ -679,5 +679,100 @@
             (should-not (a2ui--inside-field-p)))))
     (a2ui-unregister-component "Probe")))
 
+;;; Regression tests for the R10 review findings
+
+(ert-deftest a2ui-render-redraw-keeps-sibling-surface ()
+  "Redrawing one surface must not delete the surface rendered after it."
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "Probe" (lambda (node _context _surface)
+                   (insert "probe:"
+                           (a2ui-resolve-value (a2ui--node-prop node "label")))))
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (dolist (message
+                   '("{\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}"
+                     "{\"createSurface\":{\"surfaceId\":\"s2\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s2\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"TWO\"}]}}"))
+            (a2ui-apply-result
+             conn (a2ui-handle-message conn (a2ui-json-parse message))))
+          (a2ui--flush conn)
+          (with-current-buffer buffer
+            (should (string-match-p "probe:ONE" (buffer-string)))
+            (should (string-match-p "probe:TWO" (buffer-string)))
+            (a2ui--redraw-surface (a2ui--surface-get conn "s1"))
+            (should (string-match-p "probe:ONE" (buffer-string)))
+            (should (string-match-p "probe:TWO" (buffer-string))))))
+    (a2ui-unregister-component "Probe")))
+
+(ert-deftest a2ui-render-container-keeps-child-node-prop ()
+  "Children must keep their own `a2ui-node' value under a container."
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "Column" (lambda (node context surface)
+                    (insert "col:")
+                    (a2ui--render-children node "children" surface context)))
+        (a2ui-register-component
+         "Probe" (lambda (node _context _surface)
+                   (insert "probe:"
+                           (a2ui-resolve-value (a2ui--node-prop node "label")))))
+        (let ((buffer (a2ui-test--rendered
+                       '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"c1\",\"c2\"]},{\"id\":\"c1\",\"component\":\"Probe\",\"label\":\"a\"},{\"id\":\"c2\",\"component\":\"Probe\",\"label\":\"b\"}]}}"))))
+          (with-current-buffer buffer
+            (let ((values nil))
+              (goto-char (point-min))
+              (while (< (point) (point-max))
+                (let ((value (get-text-property (point) 'a2ui-node)))
+                  (when value (push value values)))
+                (goto-char (or (next-single-property-change
+                                (point) 'a2ui-node nil (point-max))
+                               (point-max))))
+              (setq values (delete-dups values))
+              (should (member "c1" values))
+              (should (member "c2" values))
+              (should (member "root" values))))))
+    (a2ui-unregister-component "Column")
+    (a2ui-unregister-component "Probe")))
+
+(ert-deftest a2ui-render-partial-redraw-keeps-field-live ()
+  "A partial redraw must not unregister fields it did not redraw."
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "TestBox" (lambda (node _context surface)
+                     (a2ui--render-children node "children" surface nil)))
+        (a2ui-register-component
+         "Field" (lambda (node _context _surface)
+                   (let ((value (or (a2ui-resolve-value
+                                     (a2ui--node-prop node "value"))
+                                    "")))
+                     (insert "field:")
+                     (widget-create 'editable-field :value (format "%s" value)))))
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (dolist (message
+                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestBox\",\"children\":[\"f1\",\"f2\"]},{\"id\":\"f1\",\"component\":\"Field\",\"value\":\"one\"},{\"id\":\"f2\",\"component\":\"Field\",\"value\":\"two\"}]}}"))
+            (a2ui-apply-result
+             conn (a2ui-handle-message conn (a2ui-json-parse message))))
+          (a2ui--flush conn)
+          (with-current-buffer buffer
+            (should (= (length widget-field-list) 2))
+            (a2ui--widget-reset)
+            (widget-setup)
+            (should (= (length widget-field-list) 2))
+            (goto-char (point-min))
+            (search-forward "two")
+            (goto-char (match-end 0))
+            (insert "!")
+            (should (string-match-p "two!" (buffer-string)))
+            (should (= (length widget-field-list) 2)))))
+    (a2ui-unregister-component "TestBox")
+    (a2ui-unregister-component "Field")))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

@@ -124,10 +124,22 @@ signals an error."
     buffer))
 
 (defun a2ui--widget-reset ()
-  "Forget widget bookkeeping before a programmatic redraw.
-Without this `widget-setup' trips over markers of deleted fields."
-  (setq widget-field-new nil)
-  (setq widget-field-list nil))
+  "Forget widgets whose text is gone, before a programmatic redraw.
+Deleting text does not delete an overlay: it collapses it to zero
+length, so a field that was just destroyed still reports a live
+buffer.  Keeping such a stub and then registering the freshly created
+field makes two widgets for one field, and `widget-setup' fails with
+`Overlapping fields'.  Call this AFTER the destructive edit, never
+before it, or the fields about to be deleted look alive."
+  (setq widget-field-list
+        (seq-filter (lambda (widget)
+                      (let ((overlay (widget-get widget :field-overlay)))
+                        (and (overlayp overlay)
+                             (overlay-buffer overlay)
+                             (> (overlay-end overlay)
+                                (overlay-start overlay)))))
+                    widget-field-list))
+  (setq widget-field-new nil))
 
 (defun a2ui--insert-chrome (string &rest props)
   "Insert STRING as non-editable chrome, with PROPS applied."
@@ -151,6 +163,16 @@ Without this `widget-setup' trips over markers of deleted fields."
      ((null catalog) (list a2ui-catalog-extensions))
      ((string-match-p "standard" catalog) (list a2ui-catalog-extensions))
      (t (list a2ui-catalog-extensions a2ui-catalog-standard)))))
+
+(defun a2ui--tag-node (start end id)
+  "Tag text between START and END that carries no `a2ui-node' yet."
+  (let ((position (if (markerp start) (marker-position start) start))
+        (limit (if (markerp end) (marker-position end) end)))
+    (while (< position limit)
+      (let ((next (next-single-property-change position 'a2ui-node nil limit)))
+        (unless (get-text-property position 'a2ui-node)
+          (put-text-property position next 'a2ui-node id))
+        (setq position next)))))
 
 (defun a2ui--render-node (connection surface id &optional context-path)
   "Render component ID of SURFACE at point.
@@ -187,8 +209,7 @@ Return the (START . END) marker pair recorded for the node."
     ;; at the same position, otherwise a region swallows its sibling.
     (let ((end (copy-marker (point) nil)))
       (when (> (marker-position end) (marker-position start))
-        (put-text-property (marker-position start) (marker-position end)
-                           'a2ui-node id))
+        (a2ui--tag-node start end id))
       (puthash id (cons start end) (a2ui--surface-regions surface))
       (cons start end))))
 
@@ -239,8 +260,9 @@ a new line."
        (t
         (a2ui--newline-indent)
         (a2ui--insert-chrome "(empty surface)" 'face 'a2ui-muted))))
+    ;; A section must not absorb a sibling inserted after it.
     (setf (a2ui--surface-section surface)
-          (cons start (copy-marker (point) t)))))
+          (cons start (copy-marker (point) nil)))))
 
 (defun a2ui-render-connection (connection)
   "Redraw every surface of CONNECTION."
@@ -252,8 +274,10 @@ a new line."
               (a2ui--current-connection connection)
               (a2ui--current-surface nil))
           (atomic-change-group
-            (a2ui--widget-reset)
             (erase-buffer)
+            ;; Reset after the erase: a deleted overlay survives as a
+            ;; zero-length stub, so filtering beforehand keeps ghosts.
+            (a2ui--widget-reset)
             (dolist (id (a2ui--connection-surface-order connection))
               (let ((surface (a2ui--surface-get connection id)))
                 (when surface
@@ -280,9 +304,9 @@ actions, not only from the flush path."
         (a2ui-render-connection a2ui--current-connection)
       (let ((start (car section))
             (end (cdr section)))
-        (a2ui--widget-reset)
         (goto-char start)
         (delete-region start end)
+        (a2ui--widget-reset)
         (a2ui--render-surface surface)
         (widget-setup)))))
 
