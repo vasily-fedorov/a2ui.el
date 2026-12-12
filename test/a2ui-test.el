@@ -8,6 +8,7 @@
 
 (require 'ert)
 (require 'a2ui-core)
+(require 'a2ui-render)
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -626,6 +627,57 @@
 (ert-deftest a2ui-format-timestamp-is-utc ()
   (should (string-match-p "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9]\\{2\\}:[0-9]\\{2\\}:[0-9]\\{2\\}Z\\'"
                           (a2ui-format-timestamp))))
+
+;;; Rendering skeleton
+
+(defun a2ui-test--rendered (messages)
+  "Return a buffer with a connection that applied MESSAGES."
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (dolist (message messages)
+      (a2ui-apply-result conn (a2ui-handle-message conn (a2ui-json-parse message))))
+    (a2ui--flush conn)
+    buffer))
+
+(ert-deftest a2ui-render-registered-component ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "Probe" (lambda (node _context _surface)
+                   (insert "probe:" (a2ui-resolve-value (a2ui--node-prop node "label")))))
+        (let ((buffer (a2ui-test--rendered
+                       '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"hello\"}]}}"
+                         "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/unused\",\"value\":1}}"
+                         "{\"deleteSurface\":{\"surfaceId\":\"gone\"}}"))))
+          (with-current-buffer buffer
+            (should (string-match-p "probe:hello" (buffer-string)))
+            (should (derived-mode-p 'a2ui-mode))
+            (should (equal (a2ui--surface-effective-root
+                            (a2ui--surface-get a2ui--current-connection "s"))
+                           "root")))))
+    (a2ui-unregister-component "Probe")))
+
+(ert-deftest a2ui-render-unknown-component-marker ()
+  (let ((buffer (a2ui-test--rendered
+                 '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                   "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"NoSuchWidget\"}]}}"))))
+    (with-current-buffer buffer
+      (should (string-match-p "unknown: NoSuchWidget (root)" (buffer-string))))))
+
+(ert-deftest a2ui-no-edit-guard ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "Probe" (lambda (_node _context _surface) (insert "text")))
+        (let ((buffer (a2ui-test--rendered
+                       '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\"}]}}"))))
+          (with-current-buffer buffer
+            (goto-char (point-max))
+            (should-error (a2ui--no-edit 1))
+            (should-not (a2ui--inside-field-p)))))
+    (a2ui-unregister-component "Probe")))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
