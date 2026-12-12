@@ -490,5 +490,75 @@
     (should (equal (a2ui--surface-data surface) (a2ui-json-parse "{\"a\":{\"b\":5}}")))
     (should-not (a2ui-set-data-value "/a/b" 5 surface))))
 
+
+;;; Component registry
+
+(ert-deftest a2ui-register-and-list ()
+  (unwind-protect
+      (let ((renderer (lambda (&rest _) nil)))
+        (a2ui-register-component "Probe" renderer)
+        (should (member "Probe" (a2ui-list-components)))
+        (should (eq (a2ui--component-renderer "Probe") renderer)))
+    (a2ui-unregister-component "Probe"))
+  (should-not (member "Probe" (a2ui-list-components))))
+
+(ert-deftest a2ui-register-override-protection ()
+  (unwind-protect
+      (let ((first (lambda (&rest _) 'first))
+            (second (lambda (&rest _) 'second)))
+        (a2ui-register-component "Locked" first)
+        (should-error (a2ui-register-component "Locked" second :override nil))
+        (should (eq (a2ui--component-renderer "Locked") first))
+        (a2ui-register-component "Locked" second)
+        (should (eq (a2ui--component-renderer "Locked") second)))
+    (a2ui-unregister-component "Locked")))
+
+(ert-deftest a2ui-register-custom-catalog ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component "Widget" (lambda (&rest _) nil) :catalog "custom-cat")
+        (should (member "Widget" (a2ui-list-components "custom-cat")))
+        (should-not (member "Widget" (a2ui-list-components "standard")))
+        (should (a2ui--component-renderer "Widget" '("custom-cat")))
+        (should-not (a2ui--component-renderer "Widget")))
+    (a2ui-unregister-component "Widget" "custom-cat")))
+
+(ert-deftest a2ui-client-capabilities-shape ()
+  (let* ((caps (a2ui-get-client-capabilities "v0.8"))
+         (v08 (a2ui--jget caps "v0.8"))
+         (ids (append (a2ui--jget v08 "supportedCatalogIds") nil)))
+    (should (equal (mapcar #'car caps) '("v0.8")))
+    (should (vectorp (a2ui--jget v08 "supportedCatalogIds")))
+    (should (member "https://a2ui.org/specification/v0_8/standard_catalog_definition.json"
+                    ids))))
+
+(ert-deftest a2ui-client-capabilities-all-versions ()
+  (should (equal (sort (mapcar #'car (a2ui-get-client-capabilities)) #'string<)
+                 '("v0.8" "v0.9" "v1.0"))))
+
+(ert-deftest a2ui-client-capabilities-inline-catalog ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "Sig" (lambda (&rest _) nil) :catalog "sigcat"
+         :schema (a2ui-json-parse "{\"type\":\"object\",\"properties\":{\"penColor\":{\"type\":\"string\"}}}"))
+        (let* ((caps (a2ui-get-client-capabilities "v1.0"))
+               (v10 (a2ui--jget caps "v1.0"))
+               (inline (a2ui--jget v10 "inlineCatalogs"))
+               (catalog (aref inline 0))
+               (ids (append (a2ui--jget v10 "supportedCatalogIds") nil)))
+          (should (member "sigcat" ids))
+          (should (equal (a2ui--jget catalog "catalogId") "sigcat"))
+          (should (a2ui--jget (a2ui--jget (a2ui--jget catalog "components") "Sig")
+                              "type"))
+          (should (equal (plist-get (gethash (cons "sigcat" "Sig") a2ui--registry)
+                                    :schema)
+                         (a2ui-json-parse "{\"type\":\"object\",\"properties\":{\"penColor\":{\"type\":\"string\"}}}")))))
+    (a2ui-unregister-component "Sig" "sigcat")))
+
+(ert-deftest a2ui-standard-catalog-ids-cover-versions ()
+  (dolist (version '("v0.8" "v0.9" "v0.9.1" "v1.0"))
+    (should (cdr (assoc version a2ui-standard-catalog-ids)))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

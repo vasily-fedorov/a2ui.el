@@ -847,5 +847,100 @@ surface being rendered."
       (setf (a2ui--surface-data surface) new)
       t)))
 
+;;; Component registry (Plugin API)
+
+(defvar a2ui-catalog-standard "standard"
+  "Name of the built-in component catalog.")
+
+(defvar a2ui-catalog-extensions "a2ui-extensions"
+  "Name of the catalog holding non-standard extensions such as Badge.")
+
+(defvar a2ui-standard-catalog-ids
+  '(("v0.8" . "https://a2ui.org/specification/v0_8/standard_catalog_definition.json")
+    ("v0.9" . "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json")
+    ("v0.9.1" . "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json")
+    ("v1.0" . "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
+  "Standard catalog id per protocol version.")
+
+(defvar a2ui--registry (make-hash-table :test #'equal)
+  "Component renderers keyed by (CATALOG . NAME).")
+
+(cl-defun a2ui-register-component (name render-fn &key catalog (override t) schema)
+  "Register RENDER-FN as the renderer for component NAME.
+RENDER-FN is called as (RENDER-FN COMP-DEF CONTEXT-PATH SURFACE-STATE)
+and renders into the current buffer.  CATALOG defaults to
+\"standard\".  With OVERRIDE nil an already registered component is
+not replaced and an error is signalled.  SCHEMA is an optional JSON
+schema used to advertise the component in inline catalogs."
+  (let* ((catalog (or catalog a2ui-catalog-standard))
+         (key (cons catalog name))
+         (existing (gethash key a2ui--registry)))
+    (when (and existing (null override))
+      (error "Component %s in catalog %s is already registered" name catalog))
+    (puthash key (list :render render-fn :schema schema) a2ui--registry)
+    name))
+
+(defun a2ui-unregister-component (name &optional catalog)
+  "Remove component NAME from CATALOG, or from the standard catalog."
+  (remhash (cons (or catalog a2ui-catalog-standard) name) a2ui--registry))
+
+(defun a2ui-list-components (&optional catalog)
+  "Return the sorted component names registered in CATALOG."
+  (let ((catalog (or catalog a2ui-catalog-standard))
+        (names nil))
+    (maphash (lambda (key _value)
+               (when (equal (car key) catalog)
+                 (push (cdr key) names)))
+             a2ui--registry)
+    (sort names #'string<)))
+
+(defun a2ui--component-renderer (name &optional catalogs)
+  "Return the renderer registered for NAME in CATALOGS, or nil.
+The standard catalog is always tried last."
+  (seq-some (lambda (catalog)
+              (plist-get (gethash (cons catalog name) a2ui--registry) :render))
+            (append catalogs (list a2ui-catalog-standard))))
+
+(defun a2ui--inline-catalog-names ()
+  "Return sorted names of non-standard catalogs that carry schemas."
+  (let ((names nil))
+    (maphash (lambda (key value)
+               (when (and (plist-get value :schema)
+                          (not (equal (car key) a2ui-catalog-standard)))
+                 (cl-pushnew (car key) names :test #'equal)))
+             a2ui--registry)
+    (sort names #'string<)))
+
+(defun a2ui--inline-catalogs ()
+  "Return inline catalog definitions for every non-standard catalog."
+  (vconcat
+   (mapcar
+    (lambda (catalog)
+      (let ((components nil))
+        (maphash (lambda (key value)
+                   (when (and (equal (car key) catalog)
+                              (plist-get value :schema))
+                     (push (cons (cdr key) (plist-get value :schema)) components)))
+                 a2ui--registry)
+        (list (cons "catalogId" catalog)
+              (cons "components" (nreverse components)))))
+    (a2ui--inline-catalog-names))))
+
+(defun a2ui-get-client-capabilities (&optional version)
+  "Return the clientCapabilities object to advertise to a server.
+VERSION limits the result to that version; by default every
+supported version is present.  The object is keyed by version and
+carries `supportedCatalogIds' and `inlineCatalogs'."
+  (let ((versions (if version (list version) '("v0.8" "v0.9" "v1.0"))))
+    (mapcar
+     (lambda (each)
+       (let ((ids (delq nil (list (cdr (assoc each a2ui-standard-catalog-ids))
+                                 nil))))
+         (cons each
+               (list (cons "supportedCatalogIds"
+                           (vconcat (append ids (a2ui--inline-catalog-names))))
+                     (cons "inlineCatalogs" (a2ui--inline-catalogs))))))
+     versions)))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here
