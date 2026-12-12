@@ -136,5 +136,64 @@
                    (a2ui-json-parse "{\"a\":1,\"b\":{\"c\":2},\"d\":[1,3]}")))
     (should (eq (a2ui--ptr-delete data "") a2ui--null))))
 
+;;; Data model operations
+
+(ert-deftest a2ui-normalize-path ()
+  (should (equal (a2ui--normalize-path nil) ""))
+  (should (equal (a2ui--normalize-path "") ""))
+  (should (equal (a2ui--normalize-path "/") ""))
+  (should (equal (a2ui--normalize-path "user") "/user"))
+  (should (equal (a2ui--normalize-path "/user/name") "/user/name")))
+
+(ert-deftest a2ui-v08-contents-to-object ()
+  (should (equal (a2ui--v08-contents->object
+                  (a2ui-json-parse "[{\"key\":\"name\",\"valueString\":\"Bob\"},{\"key\":\"verified\",\"valueBoolean\":true},{\"key\":\"age\",\"valueNumber\":3}]"))
+                 (a2ui-json-parse "{\"name\":\"Bob\",\"verified\":true,\"age\":3}")))
+  (should (equal (a2ui--v08-contents->object
+                  (a2ui-json-parse "[{\"key\":\"address\",\"valueMap\":[{\"key\":\"city\",\"valueString\":\"Anytown\"}]}]"))
+                 (a2ui-json-parse "{\"address\":{\"city\":\"Anytown\"}}"))))
+
+(ert-deftest a2ui-data-ops-v08 ()
+  (should (equal (a2ui--data-ops
+                  "v0.8"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"contents\":[{\"key\":\"title\",\"valueString\":\"Interstellar\"}]}"))
+                 '((set "/title" "Interstellar"))))
+  (should (equal (a2ui--data-ops
+                  "v0.8"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"path\":\"user\",\"contents\":[{\"key\":\"name\",\"valueString\":\"Bob\"}]}"))
+                 '((set "/user/name" "Bob")))))
+
+(ert-deftest a2ui-data-ops-v09 ()
+  (should (equal (a2ui--data-ops
+                  "v0.9"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"path\":\"/email\",\"value\":\"a@b\"}"))
+                 '((set "/email" "a@b"))))
+  (should (equal (a2ui--data-ops
+                  "v0.9"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"path\":\"/email\"}"))
+                 '((delete "/email"))))
+  (should (equal (a2ui--data-ops
+                  "v0.9"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"path\":\"/email\",\"value\":null}"))
+                 '((delete "/email"))))
+  (should (equal (a2ui--data-ops
+                  "v0.9"
+                  (a2ui-json-parse "{\"surfaceId\":\"s\",\"path\":\"/\",\"value\":{\"email\":\"\"}}"))
+                 (list (list 'set "" (a2ui-json-parse "{\"email\":\"\"}"))))))
+
+(ert-deftest a2ui-apply-ops ()
+  (should (equal (a2ui--apply-ops nil '((set "/title" "Hi")))
+                 (a2ui-json-parse "{\"title\":\"Hi\"}")))
+  (should (equal (a2ui--apply-ops (a2ui-json-parse "{\"a\":1,\"b\":2}") '((delete "/a")))
+                 (a2ui-json-parse "{\"b\":2}")))
+  (should (equal (a2ui--apply-ops nil
+                                  (list (list 'set "" (a2ui-json-parse "{\"email\":\"\"}"))))
+                 (a2ui-json-parse "{\"email\":\"\"}"))))
+
+(ert-deftest a2ui-apply-ops-idempotent ()
+  (let* ((ops '((set "/a/b" 1) (set "/a/c" 2)))
+         (once (a2ui--apply-ops nil ops)))
+    (should (equal (a2ui--apply-ops once ops) once))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

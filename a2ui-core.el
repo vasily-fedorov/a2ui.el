@@ -245,5 +245,70 @@ Deleting the root yields `a2ui--null'."
                       node)))))
        (t node)))))
 
+;;; Data model operations
+;;
+;; v0.8 sends `dataModelUpdate' with an adjacency list of typed values
+;; and a possibly relative path; v0.9+ sends `updateDataModel' with a
+;; path and a plain JSON value, removing the key when the value is
+;; absent or null.  Both normalize into (set PTR VALUE) and
+;; (delete PTR) operations, and applying the same operations twice
+;; must leave the model unchanged.
+
+(defun a2ui--normalize-path (path)
+  "Return PATH as an absolute JSON Pointer, or \"\" for the root.
+v0.8 servers send relative paths such as \"user\"."
+  (cond
+   ((null path) "")
+   ((equal path "") "")
+   ((equal path "/") "")
+   ((string-prefix-p "/" path) path)
+   (t (concat "/" path))))
+
+(defun a2ui--v08-value (item)
+  "Return the typed value carried by the v0.8 adjacency list ITEM."
+  (cond
+   ((a2ui--jhas item "valueString") (a2ui--jget item "valueString"))
+   ((a2ui--jhas item "valueNumber") (a2ui--jget item "valueNumber"))
+   ((a2ui--jhas item "valueBoolean") (a2ui--jget item "valueBoolean"))
+   ((a2ui--jhas item "valueMap")
+    (a2ui--v08-contents->object (a2ui--jget item "valueMap")))
+   (t a2ui--null)))
+
+(defun a2ui--v08-contents->object (contents)
+  "Convert the v0.8 adjacency list CONTENTS into an alist.
+CONTENTS is a JSON array, so a vector; a list is accepted too."
+  (let ((items (cond ((vectorp contents) (append contents nil))
+                     ((listp contents) contents)
+                     (t nil)))
+        (result nil))
+    (dolist (item items (nreverse result))
+      (let ((key (a2ui--jget item "key")))
+        (when key
+          (push (cons key (a2ui--v08-value item)) result))))))
+
+(defun a2ui--data-ops (version payload)
+  "Return the data model operations described by PAYLOAD of VERSION."
+  (if (equal version "v0.8")
+      (let ((prefix (a2ui--normalize-path (a2ui--jget payload "path")))
+            (contents (a2ui--jget payload "contents")))
+        (mapcar (lambda (cell)
+                  (list 'set
+                        (concat prefix "/" (a2ui--ptr-escape (car cell)))
+                        (cdr cell)))
+                (a2ui--v08-contents->object (if (vectorp contents) contents []))))
+    (let ((path (a2ui--normalize-path (a2ui--jget payload "path"))))
+      (if (and (a2ui--jhas payload "value")
+               (not (eq (a2ui--jget payload "value") a2ui--null)))
+          (list (list 'set path (a2ui--jget payload "value")))
+        (list (list 'delete path))))))
+
+(defun a2ui--apply-ops (data ops)
+  "Return DATA with OPS applied."
+  (dolist (op ops data)
+    (pcase (car op)
+      ('set (setq data (a2ui--ptr-set data (nth 1 op) (nth 2 op))))
+      ('delete (setq data (a2ui--ptr-delete data (nth 1 op))))
+      (_ (error "Unknown data operation: %S" op)))))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here
