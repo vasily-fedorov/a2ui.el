@@ -330,6 +330,28 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 `a2ui-muted`, `a2ui-error`, `a2ui-badge`, `a2ui-progress-filled`/`-empty`.
 Все наследуются от стандартных лиц, дефис `defface` с `:group 'a2ui`.
 
+### 6.6 Механика widget.el (проверено на Emacs 30.2)
+
+Эти детали нельзя угадать, они проверены запуском:
+
+- **`widget-setup` обязателен.** Без него `editable-field` не работает: поле не
+  «захватывает» ввод, `widget-at` возвращает nil, `widget-field-value-get` не видит
+  набранное. После `widget-setup` ввод в поле работает, `widget-at` в середине поля
+  возвращает `editable-field`, а вставка вне поля блокируется самим Emacs
+  (`Text is read-only: "Attempt to change text outside editable field"`).
+- `buffer-read-only` при этом остаётся `nil`, защита идёт через change-hooks виджетов.
+  Поэтому `read-only` text properties и `[remap self-insert-command]` — подстраховка
+  с более понятным сообщением, а не основной механизм.
+- **Перед перерисовкой нужно сбрасывать учёт виджетов** (`widget-field-new` и
+  `widget-field-list` в nil), иначе `widget-setup` сломается на маркерах удалённых полей.
+- Программные правки (удаление региона, вставка) выполняются с
+  `inhibit-modification-hooks t`; иначе change-hooks виджетов отвергают удаление
+  региона поля.
+- `:notify` вызывается на `RET` (и на `widget-value-set`), но не на каждый символ;
+  сигнатура `(lambda (WIDGET &rest _))`. Запись в data model происходит по
+  подтверждению ввода, а не по каждой клавише.
+
+
 ## 7. Транспорты
 
 ### 7.1 A2A / SSE (`a2ui-transport-a2a.el`)
