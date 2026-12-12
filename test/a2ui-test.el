@@ -890,5 +890,59 @@ through `a2ui-apply-result', so tests must do both."
                     :paths)
                    '("/user/name")))))
 
+(ert-deftest a2ui-patch-keeps-ancestor-regions-intact ()
+  ;; Deleting a child's region collapses its ancestors' end markers to
+  ;; the patch start.  Without repair, shrinking the parent afterwards
+  ;; leaves the patched child's stale text in the buffer.
+  (unwind-protect
+      (progn
+        (a2ui-test--register-probes)
+        (let* ((conn (a2ui-test--conn))
+               (buffer (a2ui--buffer-create conn)))
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"one\"},{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"two\"}]}}")
+          (with-current-buffer buffer
+            (should (string-match-p "probe:one" (buffer-string)))
+            (should (string-match-p "probe:two" (buffer-string)))
+            ;; Patch the second child only.
+            (a2ui-test--apply
+             conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"TWO\"}]}}")
+            (should (string-match-p "probe:TWO" (buffer-string)))
+            ;; Shrink the container: the patched child must disappear.
+            (a2ui-test--apply
+             conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\"]}]}}")
+            (should (string-match-p "probe:one" (buffer-string)))
+            (should-not (string-match-p "probe:TWO" (buffer-string)))
+            (should-not (string-match-p "probe:two" (buffer-string)))
+            (should (= (how-many "probe:" (point-min) (point-max)) 1))
+            ;; A full redraw must not resurrect or duplicate anything.
+            (a2ui--redraw-surface (a2ui--surface-get conn "s"))
+            (should (string-match-p "probe:one" (buffer-string)))
+            (should-not (string-match-p "probe:TWO" (buffer-string)))
+            (should (= (how-many "probe:" (point-min) (point-max)) 1)))))
+    (a2ui-unregister-component "Probe")
+    (a2ui-unregister-component "TestColumn")))
+
+(ert-deftest a2ui-parents-understand-explicit-child-lists ()
+  ;; v0.8 wraps children as {"explicitList": [...]}; the parent map
+  ;; must read it, or an ancestor in the dirty set cannot absorb its
+  ;; descendants and every changed child is patched separately.
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v0.8")))
+    (a2ui--surface-set-components
+     surface
+     (a2ui-json-parse
+      "[{\"id\":\"root\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"a\",\"b\"]}}}},{\"id\":\"a\",\"component\":{\"Text\":{\"text\":\"one\"}}},{\"id\":\"b\",\"component\":{\"Text\":{\"text\":\"two\"}}}]")
+     "v0.8")
+    (let ((parents (a2ui--surface-parents surface)))
+      (should (equal (gethash "a" parents) "root"))
+      (should (equal (gethash "b" parents) "root")))
+    (should (equal (a2ui--dirty-roots surface '("root" "a" "b"))
+                   '("root")))
+    (should (equal (a2ui--dirty-roots surface '("a" "b")) '("a" "b")))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

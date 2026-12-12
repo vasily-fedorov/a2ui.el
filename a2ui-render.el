@@ -397,21 +397,18 @@ nodes bound to the changed paths are patched instead."
     (maphash
      (lambda (id node)
        (dolist (prop a2ui--parent-props)
-         (let ((value (a2ui--unwrap-raw (a2ui--node-prop node prop))))
-           (cond
-            ((and (stringp value) (gethash value components))
-             (unless (gethash value parents)
-               (puthash value id parents)))
-            ((vectorp value)
-             (dolist (child (append value nil))
-               (when (and (stringp child) (gethash child components))
-                 (unless (gethash child parents)
-                   (puthash child id parents)))))
-            (t
-             (let ((template (a2ui--child-template node prop)))
-               (when template
-                 (unless (gethash (car template) parents)
-                   (puthash (car template) id parents)))))))))
+         (let ((single (a2ui--unwrap-raw (a2ui--node-prop node prop))))
+           (when (and (stringp single) (gethash single components))
+             (unless (gethash single parents)
+               (puthash single id parents))))
+         (dolist (child (a2ui--child-ids node prop))
+           (when (and (stringp child) (gethash child components))
+             (unless (gethash child parents)
+               (puthash child id parents))))
+         (let ((template (a2ui--child-template node prop)))
+           (when template
+             (unless (gethash (car template) parents)
+               (puthash (car template) id parents))))))
      components)
     parents))
 
@@ -461,6 +458,35 @@ Re-rendering the topmost node also refreshes its descendants."
       (when start
         (goto-char (min (+ start (cdr mark)) (max start (1- (or end start)))))))))
 
+(defun a2ui--surface-ancestors (surface id)
+  "Return the ancestor ids of ID in SURFACE, nearest first.
+Stops at a cycle so malformed input cannot hang."
+  (let* ((parents (a2ui--surface-parents surface))
+         (result nil)
+         (current (gethash id parents))
+         (seen (list id)))
+    (while (and current (not (member current seen)))
+      (push current result)
+      (push current seen)
+      (setq current (gethash current parents)))
+    (nreverse result)))
+
+(defun a2ui--repair-region-ends (surface id new-end)
+  "Grow SURFACE's ancestor regions so none ends before NEW-END.
+Deleting ID's region collapses ancestor end markers to the patch
+start; they must cover the freshly rendered text again."
+  (dolist (owner (cons id (a2ui--surface-ancestors surface id)))
+    (let ((region (gethash owner (a2ui--surface-regions surface))))
+      (when (and region
+                 (marker-position (cdr region))
+                 (< (marker-position (cdr region)) new-end))
+        (set-marker (cdr region) new-end))))
+  (let ((section (a2ui--surface-section surface)))
+    (when (and section
+               (marker-position (cdr section))
+               (< (marker-position (cdr section)) new-end))
+      (set-marker (cdr section) new-end))))
+
 (defun a2ui--patch-node (surface id)
   "Re-render component ID of SURFACE in place.
 Return non-nil when the node was patched.  Falls back to redrawing
@@ -480,6 +506,7 @@ timers reach this function outside a full render."
         (a2ui--widget-reset)
         (a2ui--render-node a2ui--current-connection surface id nil)
         (widget-setup)
+        (a2ui--repair-region-ends surface id (point))
         t))))
 
 (provide 'a2ui-render)
