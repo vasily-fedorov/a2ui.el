@@ -46,6 +46,11 @@ plumbing.
   ;; MCP over Streamable HTTP.
   (a2ui-connect-mcp "http://localhost:8080/mcp")
 
+  ;; AG-UI endpoint (no agent card).  It posts an agent run and streams
+  ;; events; the A2UI envelope rides in a CUSTOM event.
+  (setq a2ui-authorization-header "Bearer <token>")
+  (a2ui-connect-agui "https://example.test/awp")
+
   ;; Replay a recorded stream: a JSON array of envelopes, JSONL, or one of
   ;; the official example files (an object whose "messages" array holds
   ;; the stream).
@@ -102,6 +107,13 @@ that declare =acceptsInlineCatalogs= can then use them.
   =a2ui-write-deprecated-mime= switches the outbound type.
 - =Badge=, =Progress= and =CodeBlock= are extensions, not part of the
   standard catalog.
+- Two wire protocols are spoken.  A2A wraps A2UI in JSON-RPC 2.0 and is
+  negotiated from the agent card; AG-UI (use =a2ui-connect-agui=) posts a
+  run and streams events, with the envelope in a =CUSTOM= event named
+  =a2ui=.  An AG-UI endpoint has no agent card, and it needs renderer
+  capabilities in =forwardedProps= or the run ends with =RUN_ERROR=.
+- Authenticated endpoints: set =a2ui-authorization-header=, or the
+  connection option =:authorization= to override it per connection.
 
 * Tests
 

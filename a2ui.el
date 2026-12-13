@@ -122,6 +122,22 @@ VERSION forces a protocol version; NAME names the buffer."
     connection))
 
 ;;;###autoload
+(defun a2ui-connect-agui (url &optional version name)
+  "Connect to the AG-UI endpoint at URL and display its surfaces.
+AG-UI posts an agent run and streams events, one of which is a CUSTOM
+event carrying the A2UI envelope; it has no agent card, so VERSION
+defaults to `a2ui-default-version'.  Use this for an endpoint whose
+`/.well-known/agent-card.json' returns 404."
+  (interactive "sAG-UI endpoint URL: 
+sProtocol version (empty for default): ")
+  (let* ((version (and (stringp version) (not (string-empty-p version)) version))
+         (connection (a2ui-a2a-connect url version name 'agui)))
+    (unless noninteractive
+      (pop-to-buffer (a2ui--connection-buffer connection))
+      (message "Connected to %s over AG-UI" url))
+    connection))
+
+;;;###autoload
 (defun a2ui-connect-mcp (target &optional name)
   "Connect to an MCP server.
 TARGET is a URL or a shell-like command line for a stdio server."

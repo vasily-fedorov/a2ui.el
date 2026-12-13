@@ -37,6 +37,14 @@
 (defconst a2ui-a2a-agui-names '("a2ui" "a2ui.message" "a2ui.surface")
   "AG-UI CUSTOM event names that carry A2UI envelopes.")
 
+(defcustom a2ui-authorization-header nil
+  "Value of the `Authorization' header sent to A2A and AG-UI servers.
+Set it to a string such as \"Bearer <token>\".  A connection option
+`:authorization' overrides it, so different servers can use different
+credentials."
+  :type '(choice (const :tag "None" nil) string)
+  :group 'a2ui)
+
 (defvar a2ui-write-deprecated-mime nil
   "When non-nil, tag outgoing A2UI parts with the legacy MIME type.")
 
@@ -84,11 +92,21 @@ supported version wins."
   "Return the HTTP headers for CONNECTION.
 `X-A2A-Extensions' is mandatory: without it a server silently falls
 back to a text-only agent."
-  (list (cons "Content-Type" "application/json")
-        (cons "Accept" "application/json, text/event-stream")
-        (cons "X-A2A-Extensions"
-              (concat a2ui-extension-uri-prefix
-                      (a2ui--connection-version connection)))))
+  (append
+   (list (cons "Content-Type" "application/json")
+         (cons "Accept" "application/json, text/event-stream"))
+   ;; A hosted endpoint usually wants a bearer token.  The connection
+   ;; option wins, so two servers can use different credentials.
+   (let ((auth (or (plist-get (a2ui--connection-options connection)
+                              :authorization)
+                   a2ui-authorization-header)))
+     (when (and (stringp auth) (> (length auth) 0))
+       (list (cons "Authorization" auth))))
+   ;; AG-UI has no extension URI; sending one is noise at best.
+   (when (eq (a2ui-a2a-protocol connection) 'a2a)
+     (list (cons "X-A2A-Extensions"
+                 (concat a2ui-extension-uri-prefix
+                         (a2ui--connection-version connection)))))))
 
 (defun a2ui--with-task-fields (connection message)
   "Return MESSAGE extended with the task and context ids of CONNECTION."
@@ -117,6 +135,36 @@ version-keyed either way."
   (let ((capabilities (a2ui-get-client-capabilities version)))
     (list (cons "a2uiClientCapabilities" capabilities)
           (cons "a2uiRendererCapabilities" capabilities))))
+
+(defun a2ui-a2a-protocol (connection)
+  "Return the wire protocol of CONNECTION: `a2a' or `agui'.
+A2A wraps A2UI in JSON-RPC 2.0; AG-UI posts an agent run and streams
+events, one of which is a CUSTOM event carrying the A2UI envelope."
+  (or (plist-get (a2ui--connection-options connection) :protocol) 'a2a))
+
+(defun a2ui--agui-run-id ()
+  "Return a fresh AG-UI run id."
+  (format "run-%s" (format-time-string "%s%N")))
+
+(defun a2ui-a2a-agui-request (connection text)
+  "Return the AG-UI request body carrying TEXT over CONNECTION.
+The renderer capabilities travel in `forwardedProps', which is where an
+AG-UI agent reads them; without them the run fails with RUN_ERROR.
+Both capability keys are sent for the same reason as in A2A: v0.9 and
+v1.0 agents look under different names."
+  (let ((thread (or (a2ui--connection-context-id connection)
+                    (format "a2ui-%s" (format-time-string "%s%N"))))
+        (capabilities (a2ui-get-client-capabilities
+                       (a2ui--connection-version connection))))
+    (list (cons "threadId" thread)
+          (cons "runId" (a2ui--agui-run-id))
+          (cons "messages"
+                (vector (list (cons "id" (format "m-%s" (format-time-string "%s%N")))
+                              (cons "role" "user")
+                              (cons "content" text))))
+          (cons "forwardedProps"
+                (list (cons "a2uiRendererCapabilities" capabilities)
+                      (cons "a2uiClientCapabilities" capabilities))))))
 
 (defun a2ui-a2a-request (connection text &optional method)
   "Return the JSON-RPC request for TEXT over CONNECTION.
@@ -251,6 +299,21 @@ form is the only reliable key."
          ((vectorp value) (append value nil))
          ((a2ui--jobject-p value) (list value))
          (t nil))))
+     ;; AG-UI run lifecycle.  The thread id must be captured or the next
+     ;; turn starts a fresh conversation; a failed run must be reported
+     ;; or the user sees an empty surface and no reason for it.
+     ((equal (a2ui--jget payload "type") "RUN_STARTED")
+      (let ((thread (a2ui--jget payload "threadId")))
+        (when (stringp thread)
+          (setf (a2ui--connection-context-id connection) thread)))
+      nil)
+     ((equal (a2ui--jget payload "type") "RUN_ERROR")
+      (a2ui--report-error
+       connection "RUN_ERROR"
+       (or (a2ui--jget payload "message")
+           (format "%s" (a2ui--jget payload "code")))
+       'agent)
+      nil)
      (t nil))))
 
 (defun a2ui-a2a-handle-event (connection event)
@@ -293,6 +356,31 @@ form is the only reliable key."
         (buffer-substring-no-properties (point-min) (point-max)))
     ""))
 
+(defun a2ui--a2a-meaningful-reply-p (payload)
+  "Return non-nil when PAYLOAD is a reply this client understands.
+A JSON-RPC result or error, an A2UI envelope, or an AG-UI event type
+qualifies.  Anything else — typically a server's error object such as
+`{\"detail\": \"...\"}' — is a failure and must be reported, not
+parsed into silence (a 401 and an empty turn looked identical)."
+  (and (a2ui--jobject-p payload)
+       (or (a2ui--jhas payload "result")
+           (a2ui--jhas payload "error")
+           (a2ui--jget payload "type")
+           (seq-some (lambda (key) (a2ui--jhas payload key))
+                     a2ui--envelope-keys))))
+
+(defun a2ui--stderr-note (text)
+  "Return the server's own diagnostics from TEXT.
+Emacs appends a note of its own, \"Process NAME stderr finished\",
+when a process with a stderr buffer exits; logging that made every
+run look as though the server had complained."
+  (string-trim
+   (mapconcat #'identity
+              (seq-remove (lambda (line)
+                            (string-match-p "\\`Process .* stderr finished\\'" line))
+                          (split-string (or text "") "\n"))
+              "\n")))
+
 (defun a2ui--a2a-finish (connection process body-file stdout stderr)
   "Finish the transfer of PROCESS on CONNECTION.
 BODY-FILE is deleted and both process buffers are killed whatever the
@@ -302,7 +390,7 @@ which never matched `finished', so the old sentinel left the
 connection `busy' forever and leaked a buffer per request."
   (unwind-protect
       (let ((status (process-exit-status process))
-            (note (string-trim (a2ui--a2a-buffer-text stderr))))
+            (note (a2ui--stderr-note (a2ui--a2a-buffer-text stderr))))
         (when (> (length note) 0)
           (push (list (float-time) 'stderr note)
                 (a2ui--connection-log connection)))
@@ -326,13 +414,16 @@ connection `busy' forever and leaked a buffer per request."
                   (let ((payload (condition-case nil
                                      (a2ui-json-parse raw)
                                    (error nil))))
-                    (if payload
+                    (if (and payload (a2ui--a2a-meaningful-reply-p payload))
                         (a2ui-a2a-handle-event
                          connection (list :event "message" :data raw))
                       (a2ui--report-error
                        connection "TRANSPORT_ERROR"
-                       (format "Unexpected non-SSE response: %s"
-                               (string-limit raw 200))
+                       (let ((detail (and payload
+                                          (a2ui--jget payload "detail"))))
+                         (if (stringp detail) detail
+                           (format "Unexpected non-SSE response: %s"
+                                   (string-limit raw 200))))
                        'transport))))))
           ;; An explicit `a2ui-disconnect' kills the process on
           ;; purpose; that is not a transport failure.
@@ -376,7 +467,13 @@ options so `a2ui-disconnect' and the sentinel can reach it."
                :noquery t
                :coding 'utf-8-unix
                :command command
-               :filter (lambda (_process chunk) (funcall handler chunk))
+               ;; A filter replaces the default insertion into :buffer, so the
+           ;; raw bytes must be kept by hand: without this the body of a
+           ;; 401/400 reply was invisible and the failure silent.
+           :filter (lambda (_process chunk)
+                     (when (buffer-live-p stdout)
+                       (with-current-buffer stdout (insert chunk)))
+                     (funcall handler chunk))
                :sentinel
                (lambda (process _event)
                  (when (and (not done)
@@ -403,7 +500,10 @@ options so `a2ui-disconnect' and the sentinel can reach it."
   "Send a user TEXT message to the A2A server of CONNECTION."
   (let ((file (make-temp-file "a2ui_a2a" nil ".json")))
     (with-temp-file file
-      (insert (a2ui-json-serialize (a2ui-a2a-request connection text))))
+      (insert (a2ui-json-serialize
+               (if (eq (a2ui-a2a-protocol connection) 'agui)
+                   (a2ui-a2a-agui-request connection text)
+                 (a2ui-a2a-request connection text)))))
     ;; A new turn starts with a clean deduplication table.
     (setf (a2ui--connection-options connection)
           (plist-put (a2ui--connection-options connection)
@@ -437,10 +537,13 @@ options so `a2ui-disconnect' and the sentinel can reach it."
               (error nil))))
       (kill-buffer buffer))))
 
-(defun a2ui-a2a-connect (url &optional version name)
-  "Connect to the A2A server at URL and return the connection.
+(defun a2ui-a2a-connect (url &optional version name protocol)
+  "Connect to the server at URL and return the connection.
 VERSION forces a protocol version; otherwise the agent card is
-negotiated.  NAME names the buffer."
+negotiated.  NAME names the buffer.  PROTOCOL is `a2a' (the default,
+JSON-RPC over HTTP/SSE) or `agui' (an agent run whose CUSTOM events
+carry the A2UI envelopes), which is what an endpoint without an agent
+card speaks."
   (let* ((card (a2ui-a2a-fetch-card url))
          (chosen (or (a2ui-normalize-version version)
                      (a2ui-a2a-choose-version card)
@@ -455,7 +558,8 @@ negotiated.  NAME names the buffer."
                       :version chosen
                       :url url
                       :state 'ready
-                      :options (list :seen (make-hash-table :test #'equal)))))
+                      :options (list :seen (make-hash-table :test #'equal)
+                                     :protocol (or protocol 'a2a)))))
     (setf (a2ui--connection-send connection)
           (lambda (envelope &optional _meta)
             (a2ui-a2a-send-envelope connection envelope)))

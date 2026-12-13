@@ -2700,4 +2700,101 @@ The process buffers are named \" *a2ui-a2a-out*\" and
         (when (buffer-live-p buffer) (kill-buffer buffer)))
       (when (process-live-p process) (delete-process process)))))
 
+;;; AG-UI direct mode
+
+(ert-deftest a2ui-a2a-agui-request-shape ()
+  (let* ((conn (a2ui-test--conn))
+         (request (a2ui-a2a-agui-request conn "hello")))
+    (should (stringp (a2ui--jget request "threadId")))
+    (should (stringp (a2ui--jget request "runId")))
+    (let* ((messages (a2ui--jget request "messages"))
+           (first (aref messages 0)))
+      (should (equal (a2ui--jget first "role") "user"))
+      (should (equal (a2ui--jget first "content") "hello")))
+    (let ((props (a2ui--jget request "forwardedProps")))
+      ;; Capabilities must travel here or the run fails with RUN_ERROR.
+      (should (a2ui--jget props "a2uiRendererCapabilities"))
+      (should (a2ui--jget props "a2uiClientCapabilities")))))
+
+(ert-deftest a2ui-a2a-agui-request-reuses-the-thread ()
+  (let* ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-context-id conn) "thread-1")
+    (should (equal (a2ui--jget (a2ui-a2a-agui-request conn "x") "threadId")
+                   "thread-1"))))
+
+(ert-deftest a2ui-a2a-send-text-uses-the-agui-body ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil))
+    (setf (a2ui--connection-options conn) (list :protocol 'agui))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-text conn "hi"))
+    (should (string-match-p "\"threadId\"" captured))
+    (should (string-match-p "\"forwardedProps\"" captured))
+    (should-not (string-match-p "\"jsonrpc\"" captured))))
+
+(ert-deftest a2ui-a2a-send-text-keeps-jsonrpc-for-a2a ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-text conn "hi"))
+    (should (string-match-p "\"jsonrpc\"" captured))
+    (should-not (string-match-p "\"forwardedProps\"" captured))))
+
+(ert-deftest a2ui-a2a-agui-run-started-captures-the-thread ()
+  (let* ((conn (a2ui-test--conn))
+         (event (list :data "{\"type\":\"RUN_STARTED\",\"threadId\":\"tok-9\",\"runId\":\"r1\"}")))
+    (should-not (a2ui-a2a-event-envelopes conn event))
+    (should (equal (a2ui--connection-context-id conn) "tok-9"))))
+
+(ert-deftest a2ui-a2a-agui-run-error-is-reported ()
+  (let* ((conn (a2ui-test--conn))
+         (codes nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push (plist-get plist :code) codes))))
+         (event (list :data "{\"type\":\"RUN_ERROR\",\"message\":\"capabilities missing\"}")))
+    (should-not (a2ui-a2a-event-envelopes conn event))
+    (should (equal codes '("RUN_ERROR")))))
+
+(ert-deftest a2ui-a2a-headers-send-authorization ()
+  (let ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-options conn) (list :authorization "Bearer t0k"))
+    (should (equal (cdr (assoc "Authorization" (a2ui-a2a-headers conn)))
+                   "Bearer t0k"))
+    (setf (a2ui--connection-options conn) nil)
+    (should-not (assoc "Authorization" (a2ui-a2a-headers conn)))))
+
+(ert-deftest a2ui-a2a-headers-drop-the-extension-for-agui ()
+  (let ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-options conn) (list :protocol 'agui))
+    (should-not (assoc "X-A2A-Extensions" (a2ui-a2a-headers conn)))
+    (setf (a2ui--connection-options conn) (list :protocol 'a2a))
+    (should (assoc "X-A2A-Extensions" (a2ui-a2a-headers conn)))))
+
+(ert-deftest a2ui-a2a-stderr-note-drops-the-emacs-note ()
+  (should (equal (a2ui--stderr-note "Process a2ui-a2a stderr finished") ""))
+  (should (equal (a2ui--stderr-note "real failure\nProcess x stderr finished")
+                 "real failure")))
+
+(ert-deftest a2ui-a2a-error-json-body-is-reported ()
+  ;; A 401 body is JSON but not a reply; it used to be parsed into silence.
+  (should-not (a2ui--a2a-meaningful-reply-p
+               (a2ui-json-parse "{\"detail\":\"Not Found\"}")))
+  (should (a2ui--a2a-meaningful-reply-p
+           (a2ui-json-parse "{\"jsonrpc\":\"2.0\",\"result\":{}}")))
+  (should (a2ui--a2a-meaningful-reply-p
+           (a2ui-json-parse "{\"type\":\"RUN_STARTED\"}"))
+          )
+  (should (a2ui--a2a-meaningful-reply-p
+           (a2ui-json-parse "{\"createSurface\":{\"surfaceId\":\"s\"}}"))))
+
 (provide 'a2ui-test)

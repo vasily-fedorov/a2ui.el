@@ -75,6 +75,11 @@ git clone --depth 1 https://github.com/a2ui-project/a2ui.git /tmp/a2ui-upstream
 cd /tmp/a2ui-upstream && uv sync --package a2ui-e2e-agent
 cd - && A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh
 
+# AG-UI: any endpoint that has no agent card and streams CUSTOM events.
+# It needs a bearer token for the hosted demo.
+#   (setq a2ui-authorization-header "Bearer <token>")
+#   (a2ui-connect-agui "https://example.test/awp")
+
 # MCP: the recipe sample over stdio (mcp 1.x; the workspace lock has 2.x).
 cd /tmp/a2ui-upstream/samples/community/mcp/a2ui-over-mcp-recipe
 uv run --with 'mcp<2' python -m server --transport stdio
@@ -111,7 +116,7 @@ uv run --with 'mcp<2' python -m server --transport stdio
 | protocol messages, version detection, data model, registry | `a2ui-core.el` |
 | surfaces, regions, incremental patching, focus | `a2ui-render.el` |
 | a widget's appearance or behaviour | `a2ui-widgets.el` |
-| A2A wire format, SSE framing, capabilities metadata | `a2ui-transport-a2a.el` |
+| A2A and AG-UI wire format, SSE framing, capabilities metadata | `a2ui-transport-a2a.el` |
 | MCP handshake, tool calls, resource templates | `a2ui-transport-mcp.el` |
 | user-facing commands and key bindings | `a2ui.el` |
 | how to test, and what is not covered | `docs/testing.md` |

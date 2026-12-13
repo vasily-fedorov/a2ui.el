@@ -109,6 +109,27 @@ Two constraints that cost real debugging time:
   path is stdio. `--transport sse` is a different protocol
   (`GET /sse` plus `POST /messages/`) and is not what this client speaks.
 
+### Stand D — AG-UI endpoint
+
+An AG-UI server has no agent card: it accepts a run and streams events,
+the A2UI payload arriving in a `CUSTOM` event named `a2ui`. Connect with
+`a2ui-connect-agui` (there is no version to negotiate), and set
+`a2ui-authorization-header` when the endpoint wants a bearer token.
+
+What to expect, and the two traps:
+
+- capabilities must travel in `forwardedProps`; without them the run ends
+  with `RUN_ERROR` and no UI;
+- the same envelope arrives as `updateComponents` and `updateDataModel`
+  events, so a surface can be legitimately empty when the agent sends
+  data-model updates only — that is the agent's choice, not a client bug;
+- a `401` is a JSON body, not SSE, so it is reported as
+  `TRANSPORT_ERROR` with the server's `detail` text rather than silently
+  rendering nothing.
+
+A successful run prints the surface id and a populated buffer, for
+example `Crop Barley` / `Area 5 ha` for a field-card prompt.
+
 ### Stand C — official example corpus
 
 Every file under `catalogs/basic/{v0_9,v0_9_1,v1}/examples` is a
