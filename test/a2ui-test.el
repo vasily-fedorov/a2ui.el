@@ -2905,4 +2905,124 @@ The process buffers are named \" *a2ui-a2a-out*\" and
       (should-not (a2ui--authorization conn))
       (should-not (assoc "Authorization" (a2ui-a2a-headers conn))))))
 
+;;; Agent prose
+
+(defun a2ui-test--prose-buffer ()
+  "Return (CONNECTION . BUFFER) for a connection ready to render prose."
+  (let ((conn (a2ui--make-connection
+               :name "prose" :kind 'a2a :version "v1.0" :state 'ready
+               :options (list :seen (make-hash-table :test #'equal)))))
+    (cons conn (a2ui--buffer-create conn))))
+
+(defun a2ui-test--occurrences (string text)
+  "Return how many times STRING occurs in TEXT, as a plain substring."
+  (let ((start 0) (count 0))
+    (while (string-match (regexp-quote string) text start)
+      (setq count (1+ count)
+            start (match-end 0)))
+    count))
+
+(ert-deftest a2ui-a2a-result-text-extraction ()
+  (let ((text-result
+         (a2ui-json-parse
+          (concat "{\"kind\":\"status-update\",\"status\":{\"state\":\"working\","
+                  "\"message\":{\"role\":\"agent\",\"parts\":[{\"kind\":\"text\","
+                  "\"text\":\"Please sign in below.\"}]}}}")))
+        (data-only
+         (a2ui-json-parse
+          (concat "{\"kind\":\"status-update\",\"status\":{\"message\":{\"parts\":"
+                  "[{\"kind\":\"data\",\"metadata\":{\"mimeType\":"
+                  "\"application/json+a2ui\"},\"data\":{\"deleteSurface\":"
+                  "{\"surfaceId\":\"s\"}}}]}}}"))))
+    (should (equal (a2ui--a2a-result-text text-result) "Please sign in below."))
+    (should-not (a2ui--a2a-result-text data-only))
+    ;; The prompt echo is a user message and must not read as prose.
+    (should-not (a2ui--a2a-result-text
+                 (a2ui-json-parse
+                  (concat "{\"kind\":\"status-update\",\"status\":{\"message\":"
+                          "{\"role\":\"user\",\"parts\":[{\"kind\":\"text\","
+                          "\"text\":\"Show a login form\"}]}}}"))))))
+
+(ert-deftest a2ui-render-agent-text-appended ()
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair)))
+    (unwind-protect
+        (progn
+          (a2ui-register-component
+           "ProseProbe" (lambda (_node _context _surface) (insert "probe-body")))
+          (dolist (message
+                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"ProseProbe\"}]}}"))
+            (a2ui-apply-result conn (a2ui-handle-message
+                                     conn (a2ui-json-parse message))))
+          (a2ui--flush conn)
+          (with-current-buffer buffer
+            (should (string-match-p "\\[s\\]" (buffer-string)))
+            (should (string-match-p "probe-body" (buffer-string)))
+            (a2ui--insert-agent-text conn "Please sign in below.")
+            (should (string-match-p "Please sign in below\\." (buffer-string)))
+            (should (string-match-p "probe-body" (buffer-string)))
+            (a2ui--insert-agent-text conn "Signed in.")
+            (should (= (a2ui-test--occurrences "Signed in." (buffer-string)) 1))
+            (should (= (a2ui-test--occurrences "Please sign in below."
+                                               (buffer-string))
+                       1))
+            ;; Each flush is its own paragraph, after the surfaces.
+            (should (string-match-p
+                     "Please sign in below\\.\n+Signed in\\."
+                     (buffer-string)))
+            (should (< (save-excursion
+                         (goto-char (point-min))
+                         (search-forward "probe-body")
+                         (point))
+                       (save-excursion
+                         (goto-char (point-min))
+                         (search-forward "Please sign in below.")
+                         (point))))))
+      (a2ui-unregister-component "ProseProbe")
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-agui-text-message-accumulates ()
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (event (lambda (payload)
+                  (list :event "message"
+                        :data (a2ui-json-serialize
+                               (a2ui-json-parse payload))))))
+    (unwind-protect
+        (progn
+          (should-not (a2ui-a2a-event-envelopes
+                       conn (funcall event
+                                     "{\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"m1\"}")))
+          (should-not (a2ui-a2a-event-envelopes
+                       conn (funcall event
+                                     "{\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"m1\",\"delta\":\"Hello\"}")))
+          (should-not (a2ui-a2a-event-envelopes
+                       conn (funcall event
+                                     "{\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"m1\",\"delta\":\", world\"}")))
+          (should (equal (cdr (plist-get (a2ui--connection-options conn)
+                                         :text-buffer))
+                         "Hello, world"))
+          (should-not (a2ui-a2a-event-envelopes
+                       conn (funcall event
+                                     "{\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"m1\"}")))
+          (should-not (plist-get (a2ui--connection-options conn) :text-buffer))
+          (with-current-buffer buffer
+            (should (= (a2ui-test--occurrences "Hello, world" (buffer-string)) 1))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-render-agent-text-ignores-blank ()
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (let ((before (buffer-size)))
+            (dolist (text (list nil "" "   " "\n\t \n"))
+              (a2ui--insert-agent-text conn text)
+              (should (= (buffer-size) before)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (provide 'a2ui-test)

@@ -302,6 +302,42 @@ in `artifact.parts'; duplicates are handled by the caller."
   "Return the MIME type to use for outgoing A2UI parts."
   (if a2ui-write-deprecated-mime a2ui-a2a-mime-legacy a2ui-a2a-mime-canonical))
 
+(defun a2ui--a2a-result-text (result)
+  "Return the agent prose carried by an A2A RESULT, or nil.
+The text parts of `status.message.parts', `artifact.parts' and
+`message.parts' are concatenated in wire order.  Status messages whose
+role is \"user\" are skipped: the scripted agent echoes the prompt in
+the first status update, and replaying it would show the user's own
+sentence back as the agent's prose."
+  (let ((texts nil))
+    (dolist (message (list (a2ui--jget (a2ui--jget result "status") "message")
+                           (a2ui--jget result "artifact")
+                           (a2ui--jget result "message")))
+      (unless (equal (a2ui--jget message "role") "user")
+        (dolist (part (a2ui--object-seq (a2ui--jget message "parts")))
+          (let ((text (a2ui--jget part "text")))
+            (when (and (equal (a2ui--jget part "kind") "text")
+                       (stringp text)
+                       (not (string-blank-p text)))
+              (push text texts))))))
+    (let ((joined (string-trim (apply #'concat (nreverse texts)))))
+      (unless (string-empty-p joined) joined))))
+
+(defun a2ui--a2a-show-result-text (connection result)
+  "Append the prose of RESULT to the buffer of CONNECTION, once per turn.
+A2A repeats a message: the same text arrives in a status update and
+again in the final artifact, exactly as envelopes do, so a repeat
+within one turn is dropped.  The list is cleared when a new turn is
+sent, which keeps a deliberate repeat across turns visible."
+  (let* ((text (a2ui--a2a-result-text result))
+         (shown (plist-get (a2ui--connection-options connection) :text-shown)))
+    (when (and text (not (member text shown)))
+      (setf (a2ui--connection-options connection)
+            (plist-put (a2ui--connection-options connection) :text-shown
+                       (cons text shown)))
+      (a2ui--insert-agent-text connection text)
+      text)))
+
 (defun a2ui-a2a-action-part (connection envelope)
   "Return the A2A data part carrying ENVELOPE over CONNECTION."
   (ignore connection)
@@ -337,6 +373,32 @@ form is the only reliable key."
         t
       (puthash key t seen)
       nil)))
+
+(defun a2ui--a2a-text-event (connection payload)
+  "Fold one AG-UI text-message PAYLOAD into the prose of CONNECTION.
+TEXT_MESSAGE_START opens a buffer keyed by the event's messageId,
+TEXT_MESSAGE_CONTENT appends its delta, and TEXT_MESSAGE_END flushes
+the accumulated text through `a2ui--insert-agent-text'.  A CONTENT
+whose START was lost opens the buffer itself, so a dropped first event
+does not cost the reply."
+  (let* ((type (a2ui--jget payload "type"))
+         (id (a2ui--jget payload "messageId"))
+         (state (plist-get (a2ui--connection-options connection) :text-buffer))
+         (same (and state (equal (car state) id))))
+    (cond
+     ((equal type "TEXT_MESSAGE_START")
+      (setq state (cons id "")))
+     ((equal type "TEXT_MESSAGE_CONTENT")
+      (let ((delta (a2ui--jget payload "delta")))
+        (setq state (cons id (concat (if same (cdr state) "")
+                                     (if (stringp delta) delta ""))))))
+     ((equal type "TEXT_MESSAGE_END")
+      (when (and same (not (string-empty-p (cdr state))))
+        (a2ui--insert-agent-text connection (cdr state)))
+      (setq state nil)))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection)
+                     :text-buffer state))))
 
 (defun a2ui-a2a-event-envelopes (connection event)
   "Return the A2UI envelopes carried by one SSE EVENT.
@@ -393,10 +455,30 @@ The envelopes are those of CONNECTION."
            (format "%s" (a2ui--jget payload "code")))
        'agent)
       nil)
+     ;; AG-UI streams the agent's prose as text-message events.  They
+     ;; are folded into the connection here and never look like an
+     ;; envelope, so the render path stays the only place that writes
+     ;; the buffer.
+     ((member (a2ui--jget payload "type")
+              '("TEXT_MESSAGE_START" "TEXT_MESSAGE_CONTENT" "TEXT_MESSAGE_END"))
+      (a2ui--a2a-text-event connection payload)
+      nil)
      (t nil))))
+
+(defun a2ui--a2a-event-result (event)
+  "Return the JSON-RPC result carried by EVENT, or nil.
+A payload that does not parse yields nil here; the envelope path
+reports it once, so a duplicate diagnostic is not wanted."
+  (let ((data (plist-get event :data)))
+    (unless (or (null data) (string-blank-p data))
+      (let ((payload (condition-case nil (a2ui-json-parse data) (error nil))))
+        (a2ui--jget payload "result")))))
 
 (defun a2ui-a2a-handle-event (connection event)
   "Apply one SSE EVENT received by CONNECTION."
+  (let ((result (a2ui--a2a-event-result event)))
+    (when result
+      (a2ui--a2a-show-result-text connection result)))
   (dolist (envelope (a2ui-a2a-event-envelopes connection event))
     (unless (a2ui--a2a-seen-p connection envelope)
       (a2ui-apply-result
@@ -592,6 +674,10 @@ options so `a2ui-disconnect' and the sentinel can reach it."
     (setf (a2ui--connection-options connection)
           (plist-put (a2ui--connection-options connection)
                      :seen (make-hash-table :test #'equal)))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection) :text-shown nil))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection) :text-buffer nil))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))
     (a2ui--a2a-start-process connection file
                              (lambda (chunk)
@@ -610,6 +696,10 @@ options so `a2ui-disconnect' and the sentinel can reach it."
                    (a2ui-a2a-agui-action-request connection envelope)
                  (a2ui-a2a-envelope-request connection envelope)))))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection) :text-shown nil))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection) :text-buffer nil))
     (a2ui--a2a-start-process connection file
                              (lambda (chunk)
                                (a2ui-a2a-handle-chunk connection chunk)))))

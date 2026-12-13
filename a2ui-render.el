@@ -159,6 +159,50 @@ AFTER the destructive edit, never before it."
   (insert "\n")
   (insert (make-string a2ui--current-indent ?\s)))
 
+;;;; Agent prose
+
+(defvar-local a2ui--agent-texts nil
+  "Prose received from the agent, oldest first.
+Kept buffer-local so a full redraw can render the conversation's text
+again after it erased the buffer: the surfaces are rebuilt from the
+surface state, and this list is the equivalent state for the prose.")
+
+(defun a2ui--insert-agent-paragraph (text)
+  "Insert TEXT as a body paragraph at the end of the current buffer.
+TEXT is trimmed; callers have already rejected blank input."
+  (let ((text (string-trim text)))
+    (goto-char (point-max))
+    (unless (bobp) (insert "\n"))
+    (a2ui--insert-chrome text 'face 'a2ui-body)
+    (insert "\n")))
+
+(defun a2ui--insert-agent-text (connection text)
+  "Append TEXT, the agent's prose, to the buffer of CONNECTION.
+TEXT becomes its own paragraph after the surfaces, so a new turn never
+rewrites what came before.  Blank TEXT inserts nothing, as does a
+connection whose buffer is gone.  Point is kept where it was, which
+matters while the user is typing in a field."
+  (when (and (a2ui--connection-p connection)
+             (stringp text)
+             (not (string-blank-p text)))
+    (let ((buffer (a2ui--connection-buffer connection)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t)
+                (inhibit-modification-hooks t)
+                (position (copy-marker (point)))
+                (mark (and a2ui--current-surface
+                           (a2ui--save-focus a2ui--current-surface))))
+            (unwind-protect
+                (progn
+                  (atomic-change-group
+                    (a2ui--insert-agent-paragraph text))
+                  (push (string-trim text) a2ui--agent-texts)
+                  (if mark
+                      (a2ui--restore-focus mark a2ui--current-surface)
+                    (goto-char position)))
+              (set-marker position nil))))))))
+
 (defun a2ui--surface-catalogs (surface)
   "Return the catalog names SURFACE may use."
   (let ((catalog (a2ui--surface-catalog-id surface)))
@@ -292,6 +336,12 @@ iterator path the children are resolved against."
                   (unless (= (point) (point-min)) (insert "\n"))
                   (a2ui--render-surface surface))))
             (a2ui--render-errors connection)
+            ;; The prose lives only in the buffer, so the erase above
+            ;; would drop the conversation; replay it after the
+            ;; surfaces and keep it the tail of the buffer, where
+            ;; `a2ui--insert-agent-text' appends the next paragraph.
+            (dolist (text (reverse a2ui--agent-texts))
+              (a2ui--insert-agent-paragraph text))
             (widget-setup)))))))
 
 (defun a2ui-refresh ()
