@@ -9,6 +9,7 @@
 (require 'ert)
 (require 'a2ui-core)
 (require 'a2ui-render)
+(require 'a2ui-widgets)
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -711,17 +712,20 @@
   "Children must keep their own `a2ui-node' value under a container."
   (unwind-protect
       (progn
+        ;; Not "Column": that name belongs to the standard catalog, and
+        ;; unregistering it would delete the real renderer for later
+        ;; tests in the suite.
         (a2ui-register-component
-         "Column" (lambda (node context surface)
-                    (insert "col:")
-                    (a2ui--render-children node "children" surface context)))
+         "TestContainer" (lambda (node context surface)
+                           (insert "col:")
+                           (a2ui--render-children node "children" surface context)))
         (a2ui-register-component
          "Probe" (lambda (node _context _surface)
                    (insert "probe:"
                            (a2ui-resolve-value (a2ui--node-prop node "label")))))
         (let ((buffer (a2ui-test--rendered
                        '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
-                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"c1\",\"c2\"]},{\"id\":\"c1\",\"component\":\"Probe\",\"label\":\"a\"},{\"id\":\"c2\",\"component\":\"Probe\",\"label\":\"b\"}]}}"))))
+                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestContainer\",\"children\":[\"c1\",\"c2\"]},{\"id\":\"c1\",\"component\":\"Probe\",\"label\":\"a\"},{\"id\":\"c2\",\"component\":\"Probe\",\"label\":\"b\"}]}}"))))
           (with-current-buffer buffer
             (let ((values nil))
               (goto-char (point-min))
@@ -735,7 +739,7 @@
               (should (member "c1" values))
               (should (member "c2" values))
               (should (member "root" values))))))
-    (a2ui-unregister-component "Column")
+    (a2ui-unregister-component "TestContainer")
     (a2ui-unregister-component "Probe")))
 
 (ert-deftest a2ui-render-partial-redraw-keeps-field-live ()
@@ -928,8 +932,9 @@ through `a2ui-apply-result', so tests must do both."
 
 (ert-deftest a2ui-parents-understand-explicit-child-lists ()
   ;; v0.8 wraps children as {"explicitList": [...]}; the parent map
-  ;; must read it, or an ancestor in the dirty set cannot absorb its
-  ;; descendants and every changed child is patched separately.
+  ;; must read it, or a container missing from that map cannot absorb
+  ;; its descendants in the dirty set, and every changed child is
+  ;; patched separately.
   (let* ((conn (a2ui-test--conn))
          (surface (a2ui--surface-ensure conn "s" "v0.8")))
     (a2ui--surface-set-components
@@ -943,6 +948,118 @@ through `a2ui-apply-result', so tests must do both."
     (should (equal (a2ui--dirty-roots surface '("root" "a" "b"))
                    '("root")))
     (should (equal (a2ui--dirty-roots surface '("a" "b")) '("a" "b")))))
+
+;;; Container widgets
+;;
+;; Task 11 registers the real `Text' component; this task's containers need
+;; only a leaf that renders a resolved string, so the tests below use a local
+;; probe instead of depending on a component a later task owns.
+
+(a2ui-register-component
+ "TestText"
+ (lambda (node context surface)
+   (a2ui--insert-chrome (or (a2ui--string node "text" context surface) ""))))
+
+(defun a2ui-test--render-surface (components-json &optional data-json)
+  "Render a surface with COMPONENTS-JSON and optional DATA-JSON."
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply conn
+                      "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+    (when data-json
+      (a2ui-test--apply conn
+                        (format "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/\",\"value\":%s}}"
+                                data-json)))
+    (a2ui-test--apply conn
+                      (format "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
+                              components-json))
+    (list conn buffer (a2ui--surface-get conn "s"))))
+
+(ert-deftest a2ui-widget-column-and-row ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"r1\",\"r2\"]},{\"id\":\"r1\",\"component\":\"Row\",\"children\":[\"t1\",\"t2\"]},{\"id\":\"r2\",\"component\":\"TestText\",\"text\":\"second\"},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"left\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"right\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "left" (buffer-string)))
+      (should (string-match-p "left  right\\|left right" (buffer-string)))
+      (should (string-match-p "second" (buffer-string))))))
+
+(ert-deftest a2ui-widget-card-and-divider ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Card\",\"child\":\"inner\"},{\"id\":\"inner\",\"component\":\"Column\",\"children\":[\"t\",\"d\"]},{\"id\":\"t\",\"component\":\"TestText\",\"text\":\"inside\"},{\"id\":\"d\",\"component\":\"Divider\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "╭" (buffer-string)))
+      (should (string-match-p "inside" (buffer-string)))
+      (should (string-match-p "─\\{5,\\}" (buffer-string))))))
+
+(ert-deftest a2ui-widget-list-template ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"List\",\"children\":{\"componentId\":\"item\",\"path\":\"/items\"}},{\"id\":\"item\",\"component\":\"TestText\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"Alpha\"},{\"name\":\"Beta\"}]}"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Alpha" (buffer-string)))
+      (should (string-match-p "Beta" (buffer-string))))))
+
+(ert-deftest a2ui-widget-list-v08-explicit ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"one\",\"two\"]}}}},{\"id\":\"one\",\"component\":{\"TestText\":{\"text\":\"first\"}}},{\"id\":\"two\",\"component\":{\"TestText\":{\"text\":\"second\"}}}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "first" (buffer-string))))))
+
+(ert-deftest a2ui-widget-tabs ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"tab two body\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "One" (buffer-string)))
+      (should (string-match-p "tab one body" (buffer-string)))
+      (should-not (string-match-p "tab two body" (buffer-string))))))
+
+;; Moved here from Task 8 (ruling R9): this test needs a container that renders
+;; children, and the only containers are registered in this task.
+
+(ert-deftest a2ui-render-missing-component-marker ()
+  (let ((buffer (a2ui-test--rendered
+                 '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                   "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"nope\"]}]}}"))))
+    (with-current-buffer buffer
+      (should (string-match-p "missing: nope" (buffer-string))))))
+
+(ert-deftest a2ui-widget-modal ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Modal\",\"trigger\":\"t1\",\"content\":\"t2\"},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"open me\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"modal body\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Open" (buffer-string)))
+      (should-not (string-match-p "modal body" (buffer-string))))))
+
+(ert-deftest a2ui-repair-region-ends-grows-detached-markers ()
+  ;; A region end marker with no position covers nothing, so repair must
+  ;; treat it as an infinite deficit instead of skipping it.
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v1.0"))
+         (dead (generate-new-buffer " *a2ui-dead*"))
+         (end (with-current-buffer dead (copy-marker 1))))
+    (kill-buffer dead)
+    (should-not (marker-position end))
+    (puthash "root" (cons (copy-marker 1) end)
+             (a2ui--surface-regions surface))
+    (with-temp-buffer
+      (insert "abcdef")
+      (a2ui--repair-region-ends surface "root" 5)
+      (should (= (marker-position end) 5)))))
+
+(ert-deftest a2ui-widget-row-renders-templates ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Row\",\"children\":{\"componentId\":\"item\",\"path\":\"/items\"}},{\"id\":\"item\",\"component\":\"TestText\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"Alpha\"},{\"name\":\"Beta\"}]}"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Alpha  Beta" (buffer-string))))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

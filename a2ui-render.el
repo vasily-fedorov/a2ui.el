@@ -474,17 +474,19 @@ Stops at a cycle so malformed input cannot hang."
 (defun a2ui--repair-region-ends (surface id new-end)
   "Grow SURFACE's ancestor regions so none ends before NEW-END.
 Deleting ID's region collapses ancestor end markers to the patch
-start; they must cover the freshly rendered text again."
+start; they must cover the freshly rendered text again.  A region
+whose end marker has no position cannot cover anything, so it counts
+as an infinite deficit rather than as one to skip."
   (dolist (owner (cons id (a2ui--surface-ancestors surface id)))
     (let ((region (gethash owner (a2ui--surface-regions surface))))
       (when (and region
-                 (marker-position (cdr region))
-                 (< (marker-position (cdr region)) new-end))
+                 (< (or (marker-position (cdr region)) most-negative-fixnum)
+                    new-end))
         (set-marker (cdr region) new-end))))
   (let ((section (a2ui--surface-section surface)))
     (when (and section
-               (marker-position (cdr section))
-               (< (marker-position (cdr section)) new-end))
+               (< (or (marker-position (cdr section)) most-negative-fixnum)
+                  new-end))
       (set-marker (cdr section) new-end))))
 
 (defun a2ui--patch-node (surface id)
