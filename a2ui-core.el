@@ -935,17 +935,33 @@ The standard catalog is always tried last."
               (cons "components" (nreverse components)))))
     (a2ui--inline-catalog-names))))
 
+(defconst a2ui-version-protocol-strings
+  '(("v0.8" . "v0.8")
+    ("v0.9" . "v0.9")
+    ("v0.9.1" . "v0.9.1")
+    ("v1.0" . "1.0"))
+  "Wire protocol version string for each internal version.
+The v0.x versions are written with their \"v\" prefix, but v1.0 is
+written \"1.0\" (R31: measured against the real server - a \"v1.0\"
+capabilities entry is silently ignored and the server answers plain
+text, while a \"1.0\" entry produces surfaces).")
+
+(defun a2ui-version-protocol-string (version)
+  "Return VERSION as the protocol version string used on the wire."
+  (or (cdr (assoc version a2ui-version-protocol-strings))
+      version))
+
 (defun a2ui-get-client-capabilities (&optional version)
   "Return the clientCapabilities object to advertise to a server.
 VERSION limits the result to that version; by default every
-supported version is present.  The object is keyed by version and
-carries `supportedCatalogIds' and `inlineCatalogs'."
+supported version is present.  The object is keyed by the protocol
+version string and carries `supportedCatalogIds' and `inlineCatalogs'."
   (let ((versions (if version (list version) '("v0.8" "v0.9" "v1.0"))))
     (mapcar
      (lambda (each)
        (let ((ids (delq nil (list (cdr (assoc each a2ui-standard-catalog-ids))
                                  nil))))
-         (cons each
+         (cons (a2ui-version-protocol-string each)
                (list (cons "supportedCatalogIds"
                            (vconcat (append ids (a2ui--inline-catalog-names))))
                      (cons "inlineCatalogs" (a2ui--inline-catalogs))))))

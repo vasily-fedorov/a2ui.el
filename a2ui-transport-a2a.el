@@ -105,6 +105,19 @@ back to a text-only agent."
                                 (a2ui--connection-context-id connection))))))
     message))
 
+(defun a2ui--capabilities-metadata (version)
+  "Return the renderer capabilities metadata for VERSION.
+The A2UI-over-A2A extension reads capabilities from the MESSAGE
+metadata, not from the JSON-RPC params (R30: measured against the real
+A2UI e2e agent - with the capabilities only on `params.metadata' the
+server answers plain text and never sends a surface).  Both keys are
+present because v0.9 servers read `a2uiClientCapabilities' and v1.0
+servers read `a2uiRendererCapabilities' (R26); the value is
+version-keyed either way."
+  (let ((capabilities (a2ui-get-client-capabilities version)))
+    (list (cons "a2uiClientCapabilities" capabilities)
+          (cons "a2uiRendererCapabilities" capabilities))))
+
 (defun a2ui-a2a-request (connection text &optional method)
   "Return the JSON-RPC request for TEXT over CONNECTION.
 METHOD defaults to message/stream."
@@ -113,21 +126,15 @@ METHOD defaults to message/stream."
                    connection
                    (list (cons "role" "user")
                          (cons "messageId" (format-time-string "%s%N"))
+                         (cons "metadata"
+                               (a2ui--capabilities-metadata version))
                          (cons "parts"
                                (vector (list (cons "kind" "text")
-                                             (cons "text" text)))))))
-         ;; R26: v0.9 servers read `a2uiClientCapabilities', v1.0 servers
-         ;; read `a2uiRendererCapabilities' (measured against the real
-         ;; A2UI e2e agent: the legacy key alone yields plain text and no
-         ;; surface).  Send both; the value is version-keyed either way.
-         (capabilities (a2ui-get-client-capabilities version))
-         (metadata (list (cons "a2uiClientCapabilities" capabilities)
-                         (cons "a2uiRendererCapabilities" capabilities))))
+                                             (cons "text" text))))))))
     (list (cons "jsonrpc" "2.0")
           (cons "id" (number-to-string (random 1000000)))
           (cons "method" (or method "message/stream"))
-          (cons "params" (list (cons "message" message)
-                               (cons "metadata" metadata))))))
+          (cons "params" (list (cons "message" message))))))
 
 (defun a2ui-a2ui-part-p (part)
   "Return non-nil when PART carries A2UI content."
@@ -269,21 +276,15 @@ form is the only reliable key."
                    connection
                    (list (cons "role" "user")
                          (cons "messageId" (format-time-string "%s%N"))
+                         (cons "metadata"
+                               (a2ui--capabilities-metadata version))
                          (cons "parts"
                                (vector (a2ui-a2a-action-part
-                                        connection envelope))))))
-         ;; R26: v0.9 servers read `a2uiClientCapabilities', v1.0 servers
-         ;; read `a2uiRendererCapabilities' (measured against the real
-         ;; A2UI e2e agent: the legacy key alone yields plain text and no
-         ;; surface).  Send both; the value is version-keyed either way.
-         (capabilities (a2ui-get-client-capabilities version))
-         (metadata (list (cons "a2uiClientCapabilities" capabilities)
-                         (cons "a2uiRendererCapabilities" capabilities))))
+                                        connection envelope)))))))
     (list (cons "jsonrpc" "2.0")
           (cons "id" (number-to-string (random 1000000)))
           (cons "method" "message/send")
-          (cons "params" (list (cons "message" message)
-                               (cons "metadata" metadata))))))
+          (cons "params" (list (cons "message" message))))))
 
 (defun a2ui--a2a-start-process (connection body-file handler)
   "Run curl for BODY-FILE on CONNECTION, feeding output to HANDLER."

@@ -536,8 +536,9 @@
                     ids))))
 
 (ert-deftest a2ui-client-capabilities-all-versions ()
+  ;; R31: the v1.0 entry is keyed by the wire string "1.0".
   (should (equal (sort (mapcar #'car (a2ui-get-client-capabilities)) #'string<)
-                 '("v0.8" "v0.9" "v1.0"))))
+                 '("1.0" "v0.8" "v0.9"))))
 
 (ert-deftest a2ui-client-capabilities-inline-catalog ()
   (unwind-protect
@@ -546,7 +547,7 @@
          "Sig" (lambda (&rest _) nil) :catalog "sigcat"
          :schema (a2ui-json-parse "{\"type\":\"object\",\"properties\":{\"penColor\":{\"type\":\"string\"}}}"))
         (let* ((caps (a2ui-get-client-capabilities "v1.0"))
-               (v10 (a2ui--jget caps "v1.0"))
+               (v10 (a2ui--jget caps "1.0"))
                (inline (a2ui--jget v10 "inlineCatalogs"))
                (catalog (aref inline 0))
                (ids (append (a2ui--jget v10 "supportedCatalogIds") nil)))
@@ -2000,6 +2001,14 @@ put JSON null into the model: `updateDataModel' deletes the key."
                    "https://a2ui.org/a2a-extension/a2ui/v0.9"))
     (should (assoc "Content-Type" (a2ui-a2a-headers conn)))))
 
+(ert-deftest a2ui-capabilities-use-protocol-strings ()
+  ;; R31: v1.0 is written "1.0" on the wire; a "v1.0" entry is ignored
+  ;; by the server and no surface is ever sent.  The v0.x forms keep
+  ;; their prefix.
+  (should (equal (caar (a2ui-get-client-capabilities "v1.0")) "1.0"))
+  (should (equal (caar (a2ui-get-client-capabilities "v0.8")) "v0.8"))
+  (should (equal (a2ui-version-protocol-string "v0.9") "v0.9")))
+
 (ert-deftest a2ui-a2a-request-shape ()
   (let* ((conn (a2ui-test--conn))
          (request nil))
@@ -2012,7 +2021,9 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should (equal (a2ui--jget (aref parts 0) "text") "hello"))
       (should (equal (a2ui--jget message "role") "user")))
     (let* ((params (a2ui--jget request "params"))
-           (metadata (a2ui--jget params "metadata"))
+           ;; R30: capabilities ride on the MESSAGE metadata; a server
+           ;; ignores them on params.metadata and answers plain text.
+           (metadata (a2ui--jget (a2ui--jget params "message") "metadata"))
            (legacy (a2ui--jget metadata "a2uiClientCapabilities"))
            (current (a2ui--jget metadata "a2uiRendererCapabilities")))
       ;; Both keys, because v0.9 and v1.0 servers read different ones.
@@ -2162,17 +2173,19 @@ put JSON null into the model: `updateDataModel' deletes the key."
 (ert-deftest a2ui-a2a-envelope-request-shape ()
   (let* ((conn (a2ui-test--conn))
          (envelope (a2ui-json-parse "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{}}}"))
-         (request (a2ui-a2a-envelope-request conn envelope)))
+         (request (a2ui-a2a-envelope-request conn envelope))
+         ;; R26 + R30: both capability keys, on the message metadata.
+         (metadata (a2ui--jget
+                    (a2ui--jget (a2ui--jget request "params") "message")
+                    "metadata")))
+    (should (a2ui--jget metadata "a2uiClientCapabilities"))
+    (should (a2ui--jget metadata "a2uiRendererCapabilities"))
     (should (equal (a2ui--jget request "method") "message/send"))
     (let* ((parts (a2ui--jget (a2ui--jget (a2ui--jget request "params") "message")
                               "parts")))
       (should (equal (a2ui--jget (a2ui--jget (aref parts 0) "metadata") "mimeType")
                      "application/a2ui+json"))
-      (should (a2ui--jget (aref parts 0) "data")))
-    ;; R26: v0.9 and v1.0 servers read different capability keys.
-    (let* ((metadata (a2ui--jget (a2ui--jget request "params") "metadata")))
-      (should (a2ui--jget metadata "a2uiClientCapabilities"))
-      (should (a2ui--jget metadata "a2uiRendererCapabilities")))))
+      (should (a2ui--jget (aref parts 0) "data")))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
