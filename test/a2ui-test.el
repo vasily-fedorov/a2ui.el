@@ -3342,6 +3342,77 @@ protocol error would flood the log and the *Messages* buffer."
     (should-not (a2ui-a2a-event-envelopes conn event))
     (should-not (a2ui--connection-log conn))))
 
+(ert-deftest a2ui-a2a-send-envelope-resets-turn-dedupe ()
+  "An action turn starts with an empty deduplication table.
+The demo deletes and re-creates the same surface every turn; a table
+carried over from the previous turn drops the repeated `deleteSurface'
+and keeps the changed `createSurface', which then reports
+INTEGRITY_ERROR and loses the update."
+  (let* ((delete (a2ui-json-parse
+                  "{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s\"}}"))
+         (conn (a2ui--make-connection
+                :name "dedupe" :kind 'a2a :version "v1.0" :state 'ready
+                :options (list :protocol 'agui
+                               :seen (let ((table (make-hash-table :test #'equal)))
+                                       (puthash (a2ui-json-serialize delete) t table)
+                                       table))))
+         (stale (plist-get (a2ui--connection-options conn) :seen)))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (&rest _) nil)))
+      (a2ui-a2a-send-envelope
+       conn
+       (a2ui-json-parse "{\"version\":\"1.0\",\"action\":{\"name\":\"go\"}}")))
+    (let ((seen (plist-get (a2ui--connection-options conn) :seen)))
+      (should (hash-table-p seen))
+      (should-not (eq seen stale))
+      (should (= (hash-table-count seen) 0)))))
+
+(ert-deftest a2ui-a2a-text-chunk-flushes-on-its-own ()
+  "A lone TEXT_MESSAGE_CHUNK carries prose with no START or END around it."
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (event (lambda (payload)
+                  (list :event "message"
+                        :data (a2ui-json-serialize (a2ui-json-parse payload))))))
+    (unwind-protect
+        (progn
+          (should-not
+           (a2ui-a2a-event-envelopes
+            conn (funcall event
+                          "{\"type\":\"TEXT_MESSAGE_CHUNK\",\"messageId\":\"m1\",\"delta\":\"Hel\"}")))
+          (should-not
+           (a2ui-a2a-event-envelopes
+            conn (funcall event
+                          "{\"type\":\"TEXT_MESSAGE_CHUNK\",\"messageId\":\"m1\",\"delta\":\"lo\"}")))
+          (with-current-buffer buffer
+            (should (= (a2ui-test--occurrences "Hello" (buffer-string)) 1))
+            (should (string-match-p "Hello" (buffer-string)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-a2a-text-chunk-inside-a-message-accumulates ()
+  "A CHUNK between START and END is another delta, not a flush."
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (event (lambda (payload)
+                  (list :event "message"
+                        :data (a2ui-json-serialize (a2ui-json-parse payload))))))
+    (unwind-protect
+        (progn
+          (dolist (payload '("{\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"m1\"}"
+                             "{\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"m1\",\"delta\":\"a\"}"
+                             "{\"type\":\"TEXT_MESSAGE_CHUNK\",\"messageId\":\"m1\",\"delta\":\"b\"}"
+                             "{\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"m1\"}"))
+            (should-not (a2ui-a2a-event-envelopes conn (funcall event payload))))
+          (with-current-buffer buffer
+            ;; An early flush at the CHUNK would leave two paragraphs,
+            ;; "a" and "b", and no contiguous "ab" at all.
+            (should (= (a2ui-test--occurrences "ab" (buffer-string)) 1))
+            (should (= (a2ui-test--occurrences "a" (buffer-string)) 1))
+            (should (= (a2ui-test--occurrences "b" (buffer-string)) 1))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (ert-deftest a2ui-a2a-activity-snapshot-replace-false-is-once ()
   "A non-replacing snapshot applies once; a replacing one always applies.
 JSON false parses to `a2ui--false', so a nil test would never fire."
