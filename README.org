@@ -179,6 +179,10 @@ that declare =acceptsInlineCatalogs= can then use them.
   =message/send= data part; AG-UI has no side channel, so the action
   envelope is sent in the canonical =forwardedProps.a2uiAction.userAction=
   slot of a new run in the same thread, with an empty =messages= array.
+- =List= and =Tabs= templates render correctly on first display, but a
+  later =updateDataModel= for one item does not refresh it: regions are
+  keyed by component id, so every instance shares one.  Documented in
+  =docs/templates.md=.
 
 * Tests
 

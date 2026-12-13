@@ -222,3 +222,7 @@ the data model of the surface at point and never includes the prose.
 - **The ADK `restaurant_finder` stand.** It exits before binding a port
   without `GEMINI_API_KEY`; `docs/e2e-report.md` records it as SKIP with
   the message it printed.
+- **Templates inside `List` and `Tabs`.** Instances are not patched in
+  place: the region table is keyed by component id, so all instances
+  share one region, and a data update for one item is not applied.
+  `docs/templates.md` records the measurement and the missing concept.
