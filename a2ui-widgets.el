@@ -79,6 +79,14 @@ cannot share widget state."
           ((listp value) (a2ui-json-serialize value))
           (t (format "%s" value)))))
 
+(defun a2ui--text (node key &optional context surface)
+  "Return property KEY of NODE unless it resolves to an empty string.
+`a2ui--string' maps JSON null to \"\", and `or' accepts that as a
+value, so a null name or description would render as nothing instead
+of falling through to the next candidate or a placeholder."
+  (let ((value (a2ui--string node key context surface)))
+    (and value (not (string-empty-p value)) value)))
+
 ;;;; Containers
 
 (defun a2ui--render-inline-children (node prop surface context)
@@ -249,33 +257,34 @@ routinely emit \"### Title\" without setting a variant."
  "Icon"
  (lambda (node context surface)
    (a2ui--insert-chrome
-    (format "icon: %s" (or (a2ui--string node "name" context surface) "?"))
+    (format "icon: %s" (or (a2ui--text node "name" context surface) "?"))
     'face 'a2ui-muted)))
 
 (a2ui-register-component
  "Image"
  (lambda (node context surface)
-   (a2ui--insert-chrome
-    (format "image: %s"
-            (or (a2ui--string node "description" context surface)
-                (a2ui--string node "alt" context surface)
-                (a2ui--string node "url" context surface)
-                "?"))
-    'face 'a2ui-muted
-    'help-echo (a2ui--string node "url" context surface))))
+   (let ((url (a2ui--text node "url" context surface)))
+     (a2ui--insert-chrome
+      (format "image: %s"
+              (or (a2ui--text node "description" context surface)
+                  (a2ui--text node "alt" context surface)
+                  url
+                  "?"))
+      'face 'a2ui-muted
+      'help-echo url))))
 
 (a2ui-register-component
  "AudioPlayer"
  (lambda (node context surface)
    (a2ui--insert-chrome
-    (format "audio: %s" (or (a2ui--string node "url" context surface) "?"))
+    (format "audio: %s" (or (a2ui--text node "url" context surface) "?"))
     'face 'a2ui-muted)))
 
 (a2ui-register-component
  "Video"
  (lambda (node context surface)
    (a2ui--insert-chrome
-    (format "video: %s" (or (a2ui--string node "url" context surface) "?"))
+    (format "video: %s" (or (a2ui--text node "url" context surface) "?"))
     'face 'a2ui-muted)))
 
 ;;;; Extensions catalog
@@ -288,7 +297,7 @@ routinely emit \"### Title\" without setting a variant."
  "Badge"
  (lambda (node context surface)
    (a2ui--insert-chrome
-    (format " «%s» " (or (a2ui--string node "text" context surface) ""))
+    (format " «%s» " (or (a2ui--text node "text" context surface) "?"))
     'face 'a2ui-badge))
  :catalog a2ui-catalog-extensions)
 
@@ -334,25 +343,55 @@ division error, and FILLED stays within 0..`a2ui--progress-width'."
     ((or "python" "py") 'python-mode)
     ((or "js" "javascript" "node") 'js-mode)
     ((or "ts" "typescript") 'typescript-ts-mode)
-    ((or "json") 'json-mode)
+    ;; `json-mode' is not part of Emacs 30; `js-json-mode' is, and
+    ;; `json-ts-mode' only exists where tree-sitter does.
+    ((or "json")
+     (cond ((fboundp 'js-json-mode) 'js-json-mode)
+           ((fboundp 'json-ts-mode) 'json-ts-mode)
+           (t 'fundamental-mode)))
     ((or "sh" "bash" "shell") 'sh-mode)
     ((or "c") 'c-mode)
     ((or "html") 'html-mode)
     ((or "css") 'css-mode)
     (_ 'fundamental-mode)))
 
+(defun a2ui--activate-mode (mode)
+  "Enable MODE in the current buffer and return non-nil on success.
+Activation is deliberately quiet: a tree-sitter mode warns once per
+attempt when Emacs cannot load a grammar, and modes such as
+`python-mode' message about guessed indentation, both of which would
+reach the user on every render.  A mode that cannot be activated
+leaves the buffer unhighlighted rather than breaking the render."
+  (and (fboundp mode)
+       (condition-case nil
+           (let ((inhibit-message t)
+                 ;; `message' logs even when it does not echo, and the
+                 ;; log is what reaches `*Messages*' in batch mode.
+                 (message-log-max nil)
+                 ;; `display-warning' logs before it decides, so the
+                 ;; suppression list is what keeps `*Warnings*' empty.
+                 (warning-suppress-types '((treesit)))
+                 (warning-suppress-log-types '((treesit))))
+             (with-no-warnings (delay-mode-hooks (funcall mode)))
+             ;; Both lists are read by `display-warning' rather than
+             ;; here; naming them keeps the byte compiler quiet.
+             (ignore warning-suppress-types warning-suppress-log-types)
+             t)
+         (error nil))))
+
 (defun a2ui--highlight-code (code language)
   "Return CODE highlighted in the major mode guessed from LANGUAGE.
 Font-lock runs in a temporary buffer, so the faces are carried back
-as text properties.  A mode that is not loaded is skipped instead of
-signalled."
+as text properties.  A mode that is not loaded or cannot be
+activated is skipped instead of signalled."
   (let ((mode (a2ui--guess-mode language)))
     (with-temp-buffer
       (insert code)
-      (when (fboundp mode)
-        (delay-mode-hooks (funcall mode))
+      (when (a2ui--activate-mode mode)
         (setq-local font-lock-mode nil)
-        (font-lock-ensure))
+        (condition-case nil
+            (font-lock-ensure)
+          (error nil)))
       (buffer-substring (point-min) (point-max)))))
 
 (defun a2ui--insert-code-line (line)
@@ -389,6 +428,307 @@ Runs without a font-lock face default to `a2ui-code'."
              (a2ui--insert-chrome pad)
              (a2ui--insert-code-line line)))))))
  :catalog a2ui-catalog-extensions)
+
+;;;; Interactive
+
+(defun a2ui--bound-path (node key)
+  "Return the data model path bound to property KEY of NODE, or nil."
+  (let ((value (a2ui--node-prop node key)))
+    (when (and (consp value) (eq (car value) :path))
+      (nth 1 value))))
+
+(defun a2ui--action-of (node)
+  "Return (NAME . CONTEXT) for the action of NODE, or nil.
+Understands v0.8 {name, context} and v0.9+ {event: {name, context}}."
+  (let ((action (a2ui--unwrap-raw (a2ui--node-prop node "action"))))
+    (when (a2ui--jobject-p action)
+      (let ((event (a2ui--jget action "event")))
+        (cond
+         ;; A missing event reads as nil, which `a2ui--jobject-p' also
+         ;; accepts, so it has to be tested for null first.
+         ((and event (a2ui--jobject-p event))
+          (cons (a2ui--jget event "name") (a2ui--jget event "context")))
+         ((a2ui--jget action "name")
+          (cons (a2ui--jget action "name") (a2ui--jget action "context"))))))))
+
+(defun a2ui--node-label (node context surface)
+  "Return the visible label of NODE.
+A Button usually points at a child Text component."
+  (let ((child (a2ui--string node "child" context surface)))
+    (or (and child
+             (let ((child-node (gethash child (a2ui--surface-components surface))))
+               (and child-node
+                    (a2ui--text child-node "text" context surface))))
+        (a2ui--text node "label" context surface)
+        (a2ui--text node "text" context surface)
+        (a2ui--node-type node))))
+
+(defun a2ui--number-prop (node key context surface default)
+  "Return property KEY of NODE as a number, or DEFAULT.
+A binding may resolve to a string or to JSON null, neither of which
+`+' accepts."
+  (let ((value (a2ui-resolve-value (a2ui--node-prop node key) context surface)))
+    (if (numberp value) value default)))
+
+(defun a2ui--insert-label (node context surface)
+  "Insert the label of NODE followed by \": \", unless it has none.
+A bare label separator in front of a field reads as an empty label."
+  (when-let ((label (a2ui--text node "label" context surface)))
+    (a2ui--insert-chrome (concat label ": "))))
+
+(defun a2ui--write-path (path value surface)
+  "Write VALUE at PATH in SURFACE and redraw bound nodes.
+The node containing point is never redrawn: `:notify' fires on every
+keystroke, and rebuilding the field being edited would move point to
+the end of the fresh widget and destroy the edit in progress.  Other
+bound nodes are patched, whose delete-and-reinsert ends with point
+past the patch, so point is carried across that too."
+  (when (and path (a2ui-set-data-value path value surface))
+    (let ((active (get-text-property (point) 'a2ui-node))
+          (mark (copy-marker (point))))
+      (unwind-protect
+          (dolist (id (a2ui-bindings-referencing surface path))
+            (unless (equal id active)
+              (a2ui--patch-node surface id)))
+        (when (marker-buffer mark)
+          (goto-char (marker-position mark)))
+        (set-marker mark nil)))))
+
+(a2ui-register-component
+ "Button"
+ (lambda (node context surface)
+   (let* ((label (a2ui--node-label node context surface))
+          (action (a2ui--action-of node))
+          (target-id (a2ui--node-id node)))
+     (widget-create 'push-button
+                    :tag label
+                    :help-echo (or (car action) label)
+                    :action (lambda (&rest _)
+                              ;; The action runs outside rendering, so
+                              ;; the dynamic context must be re-bound.
+                              (let ((a2ui--current-surface surface)
+                                    (a2ui--current-connection
+                                     a2ui--current-connection))
+                                (a2ui-dispatch-action target-id
+                                                      (or (car action) "click")
+                                                      ;; The raw context, not
+                                                      ;; the IR (:raw ...) form.
+                                                      (cdr action))))))))
+
+(a2ui-register-component
+ "TextField"
+ (lambda (node context surface)
+   (let* ((path (a2ui--bound-path node "value"))
+          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface))
+          (hint (or (a2ui--text node "variant" context surface)
+                    (a2ui--text node "textFieldType" context surface)
+                    ""))
+          (initial (if (stringp value) value ""))
+          (obscured (string-match-p "obscur\\|password" hint)))
+     (a2ui--insert-label node context surface)
+     (if obscured
+         (widget-create 'push-button
+                        :tag (make-string (max 3 (length initial)) ?•)
+                        :help-echo "Set a new value"
+                        :action (lambda (&rest _)
+                                  (a2ui--write-path path
+                                                    (read-passwd "New value: ")
+                                                    surface)))
+       (widget-create 'editable-field
+                      :value initial
+                      ;; Without :size an empty value makes a
+                      ;; zero-width field and typing is ambiguous.
+                      :size (max 20 (1+ (length initial)))
+                      :format "%v"
+                      :help-echo (or (a2ui--text node "placeholder" context surface)
+                                     (a2ui--text node "label" context surface))
+                      :notify (lambda (widget &rest _)
+                                (a2ui--write-path path (widget-value widget)
+                                                  surface)))))))
+
+(a2ui-register-component
+ "CheckBox"
+ (lambda (node context surface)
+   (let* ((path (a2ui--bound-path node "value"))
+          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface)))
+     (widget-create 'checkbox
+                    :value (and value (not (eq value a2ui--false)))
+                    ;; The toggle redraws the glyph, which sits next to
+                    ;; read-only chrome, so it must ignore read-only text.
+                    :action
+                    (lambda (widget &rest _)
+                      (let ((inhibit-read-only t))
+                        (widget-value-set widget (not (widget-value widget)))
+                        (a2ui--write-path path (widget-value widget) surface))))
+     (insert " ")
+     (a2ui--insert-chrome (or (a2ui--text node "label" context surface) "")))))
+
+(defun a2ui--options (node context surface)
+  "Return the option list of NODE as a list of (LABEL . VALUE)."
+  (let ((raw (a2ui--unwrap-raw (a2ui--node-prop node "options"))))
+    (when (vectorp raw)
+      (mapcar (lambda (item)
+                (cons (or (a2ui-resolve-value (a2ui--jget item "label")
+                                              context surface)
+                          (a2ui-resolve-value (a2ui--jget item "value")
+                                              context surface)
+                          "?")
+                      (a2ui-resolve-value (a2ui--jget item "value")
+                                          context surface)))
+              (append raw nil)))))
+
+(a2ui-register-component
+ "ChoicePicker"
+ (lambda (node context surface)
+   (let* ((options (a2ui--options node context surface))
+          (path (or (a2ui--bound-path node "selections")
+                    (a2ui--bound-path node "value")))
+          (maximum (a2ui--number-prop node "maxAllowedSelections"
+                                      context surface 1))
+          (multiple (> maximum 1))
+          (selected (a2ui-resolve-value (a2ui--node-prop node "selections")
+                                        context surface)))
+     (if multiple
+         (dolist (option options)
+           (widget-create 'checkbox
+                          :value (and (vectorp selected)
+                                      (member (cdr option) (append selected nil))
+                                      t)
+                          :notify
+                          (lambda (widget &rest _)
+                            (let* ((current (a2ui-resolve-value
+                                             (a2ui--node-prop node "selections")
+                                             context surface))
+                                   (current (if (vectorp current)
+                                                (append current nil)
+                                              nil))
+                                   (value (cdr option))
+                                   (next (if (widget-value widget)
+                                             (append current (list value))
+                                           (seq-remove (lambda (each) (equal each value))
+                                                       current))))
+                              (if (and (widget-value widget)
+                                       (> (length next) maximum))
+                                  ;; Over the allowed count: undo the
+                                  ;; tick instead of writing an
+                                  ;; invalid selection list.
+                                  (let ((inhibit-read-only t))
+                                    (widget-value-set widget nil))
+                                (a2ui--write-path path (vconcat next)
+                                                  surface)))))
+           (insert " ")
+           (a2ui--insert-chrome (format "%s" (car option)))
+           (a2ui--newline-indent))
+       (let ((label (a2ui--text node "label" context surface)))
+         (widget-create 'menu-choice
+                        :tag (or label "choice")
+                        ;; The tag is what carries the button overlay:
+                        ;; a menu rendered as a bare "%v" has no button
+                        ;; and cannot be tabbed to or clicked.
+                        :format "%[%t%]: %v"
+                        :value (or (a2ui-resolve-value
+                                    (a2ui--node-prop node "value") context surface)
+                                   (cdr (car options)))
+                        ;; `item' takes :tag and :value; passing the
+                        ;; label positionally yields "invalid".
+                        :args (mapcar (lambda (option)
+                                        (list 'item :tag (car option)
+                                              :value (cdr option)))
+                                      options)
+                        :notify (lambda (widget &rest _)
+                                  (a2ui--write-path path (widget-value widget)
+                                                    surface))))))))
+
+(a2ui-register-component
+ "MultipleChoice"
+ (lambda (node context surface)
+   ;; The v0.8 name for the same widget.
+   (let ((renderer (a2ui--component-renderer "ChoicePicker"
+                                             (list a2ui-catalog-standard))))
+     (funcall renderer node context surface))))
+
+(a2ui-register-component
+ "Slider"
+ (lambda (node context surface)
+   (let* ((path (a2ui--bound-path node "value"))
+          (step (a2ui--number-prop node "step" context surface 1))
+          (minimum (a2ui--number-prop node "minValue" context surface 0))
+          (maximum (a2ui--number-prop node "maxValue" context surface 100))
+          ;; Widget actions re-run the closure of the render that
+          ;; created them, so a captured value would repeat the first
+          ;; increment on every later press.  Read the model instead.
+          (live (lambda ()
+                  (let ((value (a2ui-resolve-value
+                                (a2ui--node-prop node "value")
+                                context surface)))
+                    (if (numberp value) value 0))))
+          (clamp (lambda (candidate)
+                   (max (min minimum maximum)
+                        (min (max minimum maximum) candidate)))))
+     (a2ui--insert-label node context surface)
+     (widget-create 'push-button
+                    :tag "−"
+                    :help-echo "Decrease"
+                    :action (lambda (&rest _)
+                              (a2ui--write-path path
+                                                (funcall clamp
+                                                         (- (funcall live)
+                                                            step))
+                                                surface)))
+     (a2ui--insert-chrome
+      (format " %s/%s " (funcall live) maximum) 'face 'a2ui-muted)
+     (widget-create 'push-button
+                    :tag "+"
+                    :help-echo "Increase"
+                    :action (lambda (&rest _)
+                              (a2ui--write-path path
+                                                (funcall clamp
+                                                         (+ (funcall live)
+                                                            step))
+                                                surface))))))
+
+(a2ui-register-component
+ "DateTimeInput"
+ (lambda (node context surface)
+   (let* ((path (a2ui--bound-path node "value"))
+          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface))
+          ;; Only an explicit false disables the date; a missing
+          ;; property keeps the default.  Time is the opposite: it is
+          ;; opt-in, and JSON false must not read as "some value".
+          (date (not (eq (a2ui-resolve-value (a2ui--node-prop node "enableDate")
+                                             context surface)
+                         a2ui--false)))
+          (time (eq (a2ui-resolve-value (a2ui--node-prop node "enableTime")
+                                        context surface)
+                    t))
+          (date-regexp "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'")
+          (time-regexp "\\`[0-9]\\{2\\}:[0-9]\\{2\\}\\'")
+          (pattern (cond ((and date time)
+                          "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\'")
+                         (time time-regexp)
+                         (date date-regexp)
+                         ;; Neither part enabled: accept either shape
+                         ;; rather than reject every value.
+                         (t "\\`\\([0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\)\\|\\([0-9]\\{2\\}:[0-9]\\{2\\}\\)\\'")))
+          (hint (cond ((and date time) "YYYY-MM-DD or YYYY-MM-DD HH:MM")
+                      (time "HH:MM")
+                      (date "YYYY-MM-DD")
+                      (t "YYYY-MM-DD or HH:MM"))))
+     (a2ui--insert-label node context surface)
+     (widget-create 'editable-field
+                    :value (if (stringp value) value "")
+                    :size 20
+                    :format "%v"
+                    :help-echo hint
+                    :valid-regexp pattern
+                    :error "Invalid date or time"
+                    ;; `:valid-regexp' only guards activation, so a
+                    ;; half-typed date would otherwise reach the model
+                    ;; on every keystroke.
+                    :notify (lambda (widget &rest _)
+                              (let ((text (widget-value widget)))
+                                (when (string-match-p pattern text)
+                                  (a2ui--write-path path text surface))))))))
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here

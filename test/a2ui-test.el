@@ -1315,5 +1315,328 @@ through `a2ui-apply-result', so tests must do both."
                        "\\] 50%")
                (buffer-string))))))
 
+;;; Interactive widgets
+
+(defun a2ui-test--find-widget (predicate)
+  "Return the first widget in the buffer matching PREDICATE."
+  (let ((found nil)
+        (position (point-min)))
+    (save-excursion
+      (while (and (not found) (< position (point-max)))
+        (goto-char position)
+        (let ((widget (widget-at position)))
+          (when (and widget (funcall predicate widget))
+            (setq found widget)))
+        (setq position (1+ position))))
+    found))
+
+(defun a2ui-test--log-text (&rest names)
+  "Return the concatenated contents of the buffers NAMES."
+  (mapconcat (lambda (name)
+               (if (get-buffer name)
+                   (with-current-buffer name (buffer-string))
+                 ""))
+             names "\n"))
+
+(ert-deftest a2ui-widget-button-dispatches-action ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"event\":{\"name\":\"sign_in\",\"context\":{\"email\":\"a@b\"}}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Sign In\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (sent nil))
+    (with-current-buffer buffer
+      (should (string-match-p "Sign In" (buffer-string)))
+      (setf (a2ui--connection-send conn)
+            (lambda (envelope &optional _meta) (push envelope sent)))
+      (let ((button (a2ui-test--find-widget
+                     (lambda (widget) (eq (widget-type widget) 'push-button)))))
+        (should button)
+        (widget-apply-action button))
+      (should sent)
+      (should (equal (a2ui--jget (a2ui--jget (car sent) "action") "name")
+                     "sign_in")))))
+
+(ert-deftest a2ui-widget-button-keeps-action-context ()
+  ;; The dispatch argument must be the raw context object: passing the
+  ;; IR form makes `a2ui--action-context' see a plist and drop every
+  ;; key, so the server receives an empty context.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"name\":\"go\",\"context\":{\"email\":\"a@b\",\"admin\":true}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Go\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (sent nil))
+    (with-current-buffer buffer
+      (setf (a2ui--connection-send conn)
+            (lambda (envelope &optional _meta) (push envelope sent)))
+      (widget-apply-action
+       (a2ui-test--find-widget
+        (lambda (widget) (eq (widget-type widget) 'push-button))))
+      (should (equal (a2ui--jget (a2ui--jget (car sent) "action") "context")
+                     '(("email" . "a@b") ("admin" . t)))))))
+
+(ert-deftest a2ui-widget-text-field-writes-data ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"Email\",\"value\":{\"path\":\"/email\"}}]"
+                  "{\"email\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Email" (buffer-string)))
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        (goto-char (widget-field-start field))
+        (insert "hi")
+        ;; RET runs `a2ui--activate', which is what a user presses.
+        (a2ui--activate)
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/email")
+                       "hi"))))))
+
+(ert-deftest a2ui-widget-text-field-accepts-typing ()
+  ;; An empty value without :size makes a zero-width field, and the
+  ;; first character then signals "Change in different fields".
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"value\":{\"path\":\"/name\"}}]"
+                  "{\"name\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        (should (>= (widget-field-end field) (widget-field-start field)))
+        (goto-char (widget-field-start field))
+        (insert "a")
+        (insert "b")
+        (should (equal (widget-value field) "ab"))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name")
+                       "ab"))))))
+
+(ert-deftest a2ui-widget-text-field-keeps-point-when-sibling-repaints ()
+  ;; Typing patches every other node bound to the same path.  Patching
+  ;; deletes and re-inserts text, which leaves point past the patch, so
+  ;; the second keystroke would land outside the field.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"f\",\"g\"]},{\"id\":\"f\",\"component\":\"TextField\",\"label\":\"A\",\"value\":{\"path\":\"/a\"}},{\"id\":\"g\",\"component\":\"Text\",\"text\":{\"path\":\"/a\"}}]"
+                  "{\"a\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (goto-char (widget-field-start field))
+        (insert "a")
+        (insert "b")
+        (should (equal (widget-value field) "ab"))
+        (should (eq (widget-type (widget-at (point))) 'editable-field))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/a")
+                       "ab"))))))
+
+(ert-deftest a2ui-widget-checkbox-writes-data ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CheckBox\",\"label\":\"Agree\",\"value\":{\"path\":\"/agree\"}}]"
+                  "{\"agree\":false}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Agree" (buffer-string)))
+      (let ((box (a2ui-test--find-widget
+                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
+        (should box)
+        (widget-apply-action box)
+        (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree") t))))))
+
+(ert-deftest a2ui-widget-choice-picker-renders-options ()
+  ;; A menu shows the selected option only; the rest live in the menu.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"options\":[{\"label\":\"Small\",\"value\":\"s\"},{\"label\":\"Large\",\"value\":\"l\"}]}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Small" (buffer-string)))
+      (should-not (string-match-p "invalid" (buffer-string)))
+      (let ((menu (a2ui-test--find-widget
+                   (lambda (widget) (eq (widget-type widget) 'menu-choice)))))
+        (should menu)
+        (should (equal (widget-value menu) "s"))))))
+
+(ert-deftest a2ui-widget-choice-picker-multiple-choice ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"MultipleChoice\",\"selections\":{\"path\":\"/picked\"},\"maxAllowedSelections\":3,\"options\":[{\"label\":\"Red\",\"value\":\"r\"},{\"label\":\"Blue\",\"value\":\"b\"}]}]"
+                  "{\"picked\":[\"r\"]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Red" (buffer-string)))
+      (should (string-match-p "Blue" (buffer-string)))
+      (let ((boxes nil))
+        (a2ui-test--find-widget
+         (lambda (widget)
+           (when (and (eq (widget-type widget) 'checkbox)
+                      (not (memq widget boxes)))
+             (push widget boxes))
+           nil))
+        (setq boxes (nreverse boxes))
+        (should (= (length boxes) 2))
+        ;; The first option starts selected from the data model.
+        (should (eq (widget-value (car boxes)) t))
+        (should-not (widget-value (nth 1 boxes)))
+        (widget-apply-action (nth 1 boxes))
+        (should (equal (append (a2ui--ptr-get (a2ui--surface-data surface)
+                                             "/picked")
+                               nil)
+                       '("r" "b")))))))
+
+(ert-deftest a2ui-widget-slider-adjusts-value ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"volume\":5}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Volume" (buffer-string)))
+      (let ((increase (a2ui-test--find-widget
+                       (lambda (widget)
+                         (and (eq (widget-type widget) 'push-button)
+                              (equal (widget-get widget :tag) "+"))))))
+        (should increase)
+        (widget-apply-action increase)
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume") 6))))))
+
+(ert-deftest a2ui-widget-slider-uses-live-value-and-clamps ()
+  ;; A widget action re-runs the old render closure, so a captured
+  ;; value makes a second click repeat the first increment.  Values
+  ;; must be read from the data model and clamped to the range.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"step\":2,\"minValue\":0,\"maxValue\":5}]"
+                  "{\"v\":4}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((increase (a2ui-test--find-widget
+                       (lambda (widget)
+                         (and (eq (widget-type widget) 'push-button)
+                              (equal (widget-get widget :tag) "+")))))
+            (decrease (a2ui-test--find-widget
+                       (lambda (widget)
+                         (and (eq (widget-type widget) 'push-button)
+                              (equal (widget-get widget :tag) "−"))))))
+        (should increase)
+        (should decrease)
+        (widget-apply-action increase)
+        ;; 4 + 2 clamps to 5 rather than 6.
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 5))
+        (widget-apply-action decrease)
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 3))))))
+
+(ert-deftest a2ui-widget-slider-tolerates-non-numeric-value ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"v\":\"loud\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((increase (a2ui-test--find-widget
+                       (lambda (widget)
+                         (and (eq (widget-type widget) 'push-button)
+                              (equal (widget-get widget :tag) "+"))))))
+        (should increase)
+        (widget-apply-action increase)
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1))))))
+
+(ert-deftest a2ui-widget-datetime-input-renders-field ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"DateTimeInput\",\"label\":\"When\",\"value\":{\"path\":\"/when\"}}]"
+                  "{\"when\":\"\"}"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "When" (buffer-string)))
+      (should (a2ui-test--find-widget
+               (lambda (widget) (eq (widget-type widget) 'editable-field)))))))
+
+(ert-deftest a2ui-widget-datetime-input-validates-format ()
+  ;; The field only writes a value that matches the enabled format, so
+  ;; a half-typed date never reaches the data model.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"DateTimeInput\",\"value\":{\"path\":\"/when\"},\"enableTime\":false}]"
+                  "{\"when\":\"2026-01-02\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        (should (equal (widget-get field :valid-regexp)
+                       "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'"))
+        ;; Partially clear the field: a half-typed date must not reach
+        ;; the data model.
+        (goto-char (widget-field-text-end field))
+        (delete-region (widget-field-start field) (point))
+        (insert "2026-13")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-01-02"))
+        (delete-region (widget-field-start field) (widget-field-text-end field))
+        (insert "2026-02-03")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-02-03"))))))
+
+;;; Carry-forward fixes from the Task 11 review
+
+(ert-deftest a2ui-widget-codeblock-activation-is-silent ()
+  ;; A tree-sitter language warns once per activation and python
+  ;; messages about `python-indent-offset'; neither may reach the user
+  ;; and neither may break the render.
+  (let* ((before (a2ui-test--log-text "*Warnings*" "*Messages*"))
+         (result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"ts\",\"py\"]},{\"id\":\"ts\",\"component\":\"CodeBlock\",\"code\":\"let x = 1;\",\"language\":\"ts\"},{\"id\":\"py\",\"component\":\"CodeBlock\",\"code\":\"x = 1\",\"language\":\"python\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "let x = 1;" (buffer-string)))
+      (should (string-match-p "x = 1" (buffer-string)))
+      (should-not (string-match-p "⟪error" (buffer-string))))
+    (should (equal (a2ui-test--log-text "*Warnings*" "*Messages*") before))))
+
+(ert-deftest a2ui-widget-activate-mode-reports-failure ()
+  (with-temp-buffer
+    (should (a2ui--activate-mode 'emacs-lisp-mode))
+    (should-not (a2ui--activate-mode 'a2ui-test--no-such-mode))))
+
+(ert-deftest a2ui-widget-empty-properties-fall-back ()
+  ;; `a2ui--string' turns JSON null into "", so `or' never reached the
+  ;; placeholder: an Icon with a null name printed "icon: ", and an
+  ;; Image never fell back to its url.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":null},{\"id\":\"img\",\"component\":\"Image\",\"description\":null,\"url\":\"http://x/y.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":null},{\"id\":\"v\",\"component\":\"Video\",\"url\":null},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "icon: ?" (buffer-string)))
+      (should (string-match-p "image: http://x/y.png" (buffer-string)))
+      (should (string-match-p "audio: ?" (buffer-string)))
+      (should (string-match-p "video: ?" (buffer-string)))
+      (should (string-match-p "«?»" (buffer-string)))
+      ;; The tooltip must not degrade to an empty string either.
+      (goto-char (point-min))
+      (search-forward "image: ")
+      (should (equal (get-text-property (1- (point)) 'help-echo)
+                     "http://x/y.png"))
+      ;; A real description still wins over the url.
+      (goto-char (point-min))
+      (search-forward "icon: ?")
+      (should (equal (get-text-property (1- (point)) 'a2ui-node) "i")))))
+
+(ert-deftest a2ui-widget-json-mode-exists ()
+  ;; `json-mode' is not part of Emacs 30, so a json block silently lost
+  ;; its highlighting.  The mapping must name a mode that exists.
+  (let ((mode (a2ui--guess-mode "json")))
+    (should (fboundp mode))
+    (should-not (eq mode 'fundamental-mode)))
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"language\":\"json\",\"code\":\"{\\\"a\\\": 1}\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "\"a\"")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  'font-lock-string-face)))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
