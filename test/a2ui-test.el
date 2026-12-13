@@ -1132,5 +1132,14 @@ through `a2ui-apply-result', so tests must do both."
                  a2ui--widget-state)
         (should (= left 0))))))
 
+(ert-deftest a2ui-child-refs-returns-only-ids ()
+  "A tab array must not leak its {title, child} objects as child refs."
+  (let ((node (a2ui--normalize-component
+               "v1.0"
+               (a2ui-json-parse
+                "{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"A\",\"child\":\"t1\"},{\"title\":\"B\",\"child\":\"t2\"}]}"))))
+    (should (equal (a2ui--child-refs node "tabs") '("t1" "t2")))
+    (should (seq-every-p #'stringp (a2ui--child-refs node "tabs")))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

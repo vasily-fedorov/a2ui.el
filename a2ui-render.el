@@ -400,16 +400,20 @@ list, and a tabs/tabItems array of {title, child} objects."
                       (eq (car raw) :lit)
                       (stringp (cadr raw))
                       (cadr raw))))
-    (append (when single (list single))
-            (when (stringp value) (list value))
-            (a2ui--child-ids node prop)
-            (when (vectorp value)
-              (delq nil
-                    (mapcar (lambda (item)
-                              (let ((child (and (a2ui--jobject-p item)
-                                                (a2ui--jget item "child"))))
-                                (and (stringp child) child)))
-                            (append value nil)))))))
+    ;; A bare vector prop makes `a2ui--child-ids' return its elements
+    ;; verbatim, which for a tab array are `{title, child}' objects; the
+    ;; contract here is ids, so keep only strings.
+    (seq-filter #'stringp
+                (append (when single (list single))
+                        (when (stringp value) (list value))
+                        (a2ui--child-ids node prop)
+                        (when (vectorp value)
+                          (delq nil
+                                (mapcar (lambda (item)
+                                          (let ((child (and (a2ui--jobject-p item)
+                                                            (a2ui--jget item "child"))))
+                                            (and (stringp child) child)))
+                                        (append value nil))))))))
 
 (defun a2ui--surface-parents (surface)
   "Return a hash mapping child component id to parent id for SURFACE."
