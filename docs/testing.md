@@ -130,6 +130,30 @@ What to expect, and the two traps:
 A successful run prints the surface id and a populated buffer, for
 example `Crop Barley` / `Area 5 ha` for a field-card prompt.
 
+To prove the auth path without committing a secret, point
+`auth-sources` at a throwaway file for one run and leave
+`a2ui-authorization-header` nil:
+
+```elisp
+(let ((file "/tmp/a2ui-test.authinfo"))
+  (with-temp-file file
+    (insert "machine a2ui-demo.example.test password <token>\n"))
+  (set-file-modes file #o600)          ; replace <token> first
+  (unwind-protect
+      (let ((auth-sources (list file))
+            (a2ui-authorization-header nil))
+        (a2ui-connect-agui "https://a2ui-demo.example.test/awp")
+        (a2ui-send-message "hello"))
+    (delete-file file)))
+```
+
+The transport searches by the host and port of the URL (443 for https)
+and wraps a bare secret in `Bearer ` itself.  Only a live endpoint that
+accepts the token renders a surface in the connection buffer; a dead
+host, or a 401, ends in `TRANSPORT_ERROR` in the log and `last-error`,
+which is the expected outcome, not a rendering bug.  The file is
+deleted on both paths.
+
 ### Stand C — official example corpus
 
 Every file under `catalogs/basic/{v0_9,v0_9_1,v1}/examples` is a

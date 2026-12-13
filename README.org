@@ -61,8 +61,8 @@ plumbing.
   (a2ui-connect-mcp "http://localhost:8080/mcp")
 
   ;; AG-UI endpoint (no agent card).  It posts an agent run and streams
-  ;; events; the A2UI envelope rides in a CUSTOM event.
-  (setq a2ui-authorization-header "Bearer <token>")
+  ;; events; the A2UI envelope rides in a CUSTOM event.  A token, if the
+  ;; endpoint wants one, comes from auth-source; see Authenticating.
   (a2ui-connect-agui "https://example.test/awp")
 
   ;; Replay a recorded stream: a JSON array of envelopes, JSONL, or one of
@@ -70,6 +70,28 @@ plumbing.
   ;; the stream).
   (a2ui-render-file "~/streams/login.jsonl")
 #+end_src
+
+* Authenticating
+
+A bearer token for an A2A or AG-UI endpoint is resolved in this order,
+first hit wins: the connection's =:authorization= option, an
+=auth-source= entry for the host and port of the connection URL, then
+the user option =a2ui-authorization-header=.  The entry belongs in
+=~/.authinfo.gpg=:
+
+#+begin_src text
+  machine a2ui-demo.example.test password <token>
+#+end_src
+
+The lookup passes the URL's host and port, so a line with =port 10002=
+narrows the match while a line without =port= matches any port.  A bare
+token is sent as =Bearer <token>=; a value that already starts with
+=Bearer=, in any case, is sent unchanged.  Keep the secret in that
+file, not in =init.el= or in a chat or an issue: =a2ui-show-log= prints
+the protocol log but never the request headers, so anywhere else you
+put the token is where it leaks.  When two servers need different
+credentials, give each connection its own =:authorization= option and
+the shared lookup is not consulted.
 
 * Keys
 
@@ -126,8 +148,8 @@ that declare =acceptsInlineCatalogs= can then use them.
   run and streams events, with the envelope in a =CUSTOM= event named
   =a2ui=.  An AG-UI endpoint has no agent card, and it needs renderer
   capabilities in =forwardedProps= or the run ends with =RUN_ERROR=.
-- Authenticated endpoints: set =a2ui-authorization-header=, or the
-  connection option =:authorization= to override it per connection.
+- Authenticated endpoints: a bearer token is found through
+  =auth-source=; see [[*Authenticating][Authenticating]].
 - Buttons work over both protocols.  A2A sends the action as a
   =message/send= data part; AG-UI has no side channel, so the action
   envelope is sent as the text of a new turn in the same thread, which is
