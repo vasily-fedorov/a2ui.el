@@ -2051,5 +2051,27 @@ put JSON null into the model: `updateDataModel' deletes the key."
                    "application/a2ui+json"))
     (should (a2ui--jget part "data"))))
 
+(ert-deftest a2ui-a2a-choose-version-malformed-extensions ()
+  (let ((malformed (a2ui-json-parse
+                    "{\"capabilities\":{\"extensions\":{\"uri\":\"https://a2ui.org/a2a-extension/a2ui/v0.9\"}}}"))
+        (proper (a2ui-json-parse
+                 "{\"capabilities\":{\"extensions\":[{\"uri\":\"https://a2ui.org/a2a-extension/a2ui/v0.8\"},{\"uri\":\"https://a2ui.org/a2a-extension/a2ui/v0.9\"}]}}")))
+    ;; An object where the array belongs must not reach `a2ui--jget'.
+    (should-not (a2ui-a2a-choose-version malformed))
+    (should (equal (a2ui-a2a-choose-version proper) "v0.9"))))
+
+(ert-deftest a2ui-a2a-part-envelopes-keeps-only-objects ()
+  (let* ((part (a2ui-json-parse
+                "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":[{\"createSurface\":{}},\"str\",{\"deleteSurface\":{}}]}"))
+         (envelopes (a2ui-a2a-part-envelopes part)))
+    (should (equal envelopes '((("createSurface")) (("deleteSurface")))))
+    (should-not (seq-some #'stringp envelopes))))
+
+(ert-deftest a2ui-a2a-result-envelopes-malformed-parts ()
+  (let ((result (a2ui-json-parse
+                 "{\"kind\":\"status-update\",\"status\":{\"message\":{\"parts\":{\"kind\":\"data\"}}}}")))
+    ;; An object where the parts array belongs must not signal.
+    (should-not (a2ui-a2a-result-envelopes result))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

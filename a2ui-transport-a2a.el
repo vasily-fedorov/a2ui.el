@@ -51,6 +51,17 @@
   "Return the agent card URL for A2A endpoint URL."
   (concat (string-remove-suffix "/" url) "/.well-known/agent-card.json"))
 
+(defun a2ui--object-seq (value)
+  "Return VALUE as a list of JSON objects, or nil.
+A JSON array arrives as a vector, but a malformed agent card or part
+can carry an object or a scalar where an array belongs.  Keeping only
+the objects means such input yields no entries instead of reaching
+`a2ui--jget' with something that is not an object."
+  (let ((items (cond ((vectorp value) (append value nil))
+                     ((listp value) value)
+                     (t nil))))
+    (seq-filter #'a2ui--jobject-p items)))
+
 (defun a2ui-a2a-choose-version (card &optional preferred)
   "Return the A2UI version advertised by CARD.
 PREFERRED wins when the card advertises it; otherwise the highest
@@ -60,9 +71,9 @@ supported version wins."
                (mapcar (lambda (extension)
                          (a2ui-version-from-extension-uri
                           (a2ui--jget extension "uri")))
-                       (append (a2ui--jget
-                                (a2ui--jget card "capabilities") "extensions")
-                               nil)))))
+                       (a2ui--object-seq
+                        (a2ui--jget (a2ui--jget card "capabilities")
+                                    "extensions"))))))
     (cond
      ((and preferred (member preferred advertised)) preferred)
      ((null advertised) nil)
@@ -134,7 +145,7 @@ METHOD defaults to message/stream."
   (when (a2ui-a2ui-part-p part)
     (let ((data (a2ui--jget part "data")))
       (cond
-       ((vectorp data) (append data nil))
+       ((vectorp data) (a2ui--object-seq data))
        ((a2ui--jobject-p data) (list data))
        (t nil)))))
 
@@ -144,11 +155,14 @@ Envelopes arrive in `status.message.parts' while streaming and again
 in `artifact.parts'; duplicates are handled by the caller."
   (let ((parts nil))
     (let ((message (a2ui--jget (a2ui--jget result "status") "message")))
-      (setq parts (append parts (append (a2ui--jget message "parts") nil))))
+      (setq parts (append parts
+                          (a2ui--object-seq (a2ui--jget message "parts")))))
     (let ((artifact (a2ui--jget result "artifact")))
-      (setq parts (append parts (append (a2ui--jget artifact "parts") nil))))
+      (setq parts (append parts
+                          (a2ui--object-seq (a2ui--jget artifact "parts")))))
     (let ((message (a2ui--jget result "message")))
-      (setq parts (append parts (append (a2ui--jget message "parts") nil))))
+      (setq parts (append parts
+                          (a2ui--object-seq (a2ui--jget message "parts")))))
     (apply #'append (mapcar #'a2ui-a2a-part-envelopes parts))))
 
 (defun a2ui-a2a-part-mime ()
