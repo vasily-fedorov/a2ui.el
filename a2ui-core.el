@@ -1062,7 +1062,8 @@ Return a plist when the line completes an event."
       (pcase field
         ("event" (setf (a2ui--sse-event state) value))
         ("data" (push value (a2ui--sse-data state)))
-        ("id" (setf (a2ui--sse-id state) value))
+        ;; An empty id clears the field rather than storing "".
+        ("id" (setf (a2ui--sse-id state) (unless (equal value "") value)))
         ("retry" nil))
       nil))))
 
@@ -1086,13 +1087,16 @@ Return the list of events completed by CHUNK."
     (nreverse events)))
 
 (defun a2ui-sse-finish (state)
-  "Dispatch any trailing event left in SSE STATE."
+  "Dispatch the event left in SSE STATE at end of stream.
+The final line is completed even when the stream ends without the
+blank line that normally closes an event, so a connection cut at
+any point still yields its last event with every field it carried."
   (let ((trailing (a2ui--sse-buffer state)))
     (setf (a2ui--sse-buffer state) "")
-    (let ((event (when (and (not (string-blank-p trailing))
-                            (string-match "\\`data: ?\\(.*\\)\\'" trailing))
-                   (push (match-string 1 trailing) (a2ui--sse-data state))
-                   (a2ui--sse-dispatch state))))
+    (when (string-suffix-p "\r" trailing)
+      (setq trailing (substring trailing 0 -1)))
+    (let ((event (when (not (equal trailing ""))
+                   (a2ui--sse-line state trailing))))
       (append (when event (list event))
               (let ((pending (a2ui--sse-dispatch state)))
                 (when pending (list pending)))))))
@@ -1101,8 +1105,10 @@ Return the list of events completed by CHUNK."
   (buffer ""))
 
 (defun a2ui-jsonl-feed (state chunk)
-  "Feed CHUNK into JSONL STATE and return parsed JSON objects.
-Every complete line must be a JSON object; blank lines are skipped."
+  "Feed CHUNK into JSONL STATE and return the JSON objects completed.
+Blank lines are skipped, and so is a line that is not a JSON object
+or does not parse: one malformed line must not cost the caller the
+well-formed lines that follow it in the same chunk."
   (setf (a2ui--jsonl-buffer state) (concat (a2ui--jsonl-buffer state) chunk))
   (let ((objects nil)
         (done nil))
@@ -1115,8 +1121,15 @@ Every complete line must be a JSON object; blank lines are skipped."
                   (substring (a2ui--jsonl-buffer state) (1+ newline)))
             (when (string-suffix-p "\r" line)
               (setq line (substring line 0 -1)))
-            (unless (string-blank-p line)
-              (push (a2ui-json-parse line) objects))))))
+            (let ((trimmed (string-trim line)))
+              ;; Only an object is a protocol message; anything else
+              ;; (a number, a string, a stray log line) is skipped.
+              (when (string-prefix-p "{" trimmed)
+                (let ((object (condition-case nil
+                                  (a2ui-json-parse trimmed)
+                                (error 'a2ui--malformed))))
+                  (unless (eq object 'a2ui--malformed)
+                    (push object objects)))))))))
     (nreverse objects)))
 
 (provide 'a2ui-core)

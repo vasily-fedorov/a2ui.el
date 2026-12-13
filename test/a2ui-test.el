@@ -1936,6 +1936,38 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (objects (a2ui-jsonl-feed state "{\"a\":1}\n{\"b\":2}\n")))
     (should (equal (mapcar #'caar objects) '("a" "b")))))
 
+(ert-deftest a2ui-sse-finish-keeps-every-trailing-field ()
+  (let* ((state (a2ui--make-sse))
+         (events nil))
+    (should-not (a2ui-sse-feed state "event: X\nid: 2"))
+    (setq events (a2ui-sse-finish state))
+    (should (= (length events) 1))
+    (should (equal (plist-get (car events) :event) "X"))
+    (should (equal (plist-get (car events) :id) "2"))))
+
+(ert-deftest a2ui-sse-finish-strips-trailing-cr ()
+  (let* ((state (a2ui--make-sse)))
+    (should-not (a2ui-sse-feed state "data: a\r"))
+    (should (equal (plist-get (car (a2ui-sse-finish state)) :data) "a"))))
+
+(ert-deftest a2ui-sse-finish-agrees-with-feed-at-eof ()
+  (dolist (stream '("data: a\n\n" "data: a\r\n\r\n" "data: a\r"))
+    (let* ((state (a2ui--make-sse))
+           (events (a2ui-sse-feed state stream)))
+      (setq events (append events (a2ui-sse-finish state)))
+      (should (= (length events) 1))
+      (should (equal (plist-get (car events) :data) "a")))))
+
+(ert-deftest a2ui-jsonl-skips-malformed-line ()
+  (let* ((state (a2ui--make-jsonl))
+         ;; A malformed line must be dropped, not signalled.
+         (objects (a2ui-jsonl-feed state "{\"a\":1}\n{bad}\n{\"c\":3}\n")))
+    (should (equal (mapcar #'caar objects) '("a" "c")))))
+
+(ert-deftest a2ui-jsonl-ignores-non-object-line ()
+  (let* ((state (a2ui--make-jsonl)))
+    (should-not (a2ui-jsonl-feed state "42\n\"hi\"\n"))))
+
 (ert-deftest a2ui-jsonl-survives-any-split ()
   (let* ((stream "{\"a\":1}\n{\"b\":[2,3]}\n")
          (expected (a2ui-jsonl-feed (a2ui--make-jsonl) stream)))
