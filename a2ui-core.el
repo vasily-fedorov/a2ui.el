@@ -51,6 +51,14 @@
 (defconst a2ui--false :false
   "Lisp sentinel for JSON false.")
 
+(defun a2ui-json-embed (object)
+  "Return OBJECT as a multibyte JSON string, safe to embed in JSON.
+`a2ui-json-serialize' hands back a unibyte UTF-8 string, which
+`json-serialize' refuses as a value (\"json-value-p\") as soon as it
+carries a non-ASCII character.  Decoding it first is what makes
+nested documents work at all."
+  (decode-coding-string (a2ui-json-serialize object) 'utf-8))
+
 (defun a2ui--keys->strings (value)
   "Return VALUE with JSON object keys turned into strings."
   (cond

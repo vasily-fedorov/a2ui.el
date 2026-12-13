@@ -2813,4 +2813,53 @@ The process buffers are named \" *a2ui-a2a-out*\" and
       (a2ui-a2a-send-text conn text))
     (should (string-match-p "\u044f\u0447\u043c\u0435\u043d\u044c" captured))))
 
+(ert-deftest a2ui-a2a-agui-action-request-shape ()
+  ;; AG-UI carries a renderer event as the text of a new turn.
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"action\":{\"name\":\"save\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{\"area\":\"5 ha\"}}}"))
+         (request (a2ui-a2a-agui-action-request conn envelope))
+         (first (aref (a2ui--jget request "messages") 0))
+         (content (a2ui--jget first "content")))
+    (should (equal (a2ui--jget first "role") "user"))
+    (should (stringp content))
+    ;; The content is the serialized A2UI message itself.
+    (should (equal (a2ui--jget (a2ui-json-parse content) "action")
+                   (a2ui--jget envelope "action")))
+    (should (a2ui--jget (a2ui--jget request "forwardedProps")
+                        "a2uiRendererCapabilities"))))
+
+(ert-deftest a2ui-a2a-send-envelope-uses-the-agui-body ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil))
+    (setf (a2ui--connection-options conn) (list :protocol 'agui))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (let ((coding-system-for-read 'utf-8-unix))
+                   (with-temp-buffer
+                     (insert-file-contents file)
+                     (setq captured (buffer-string))))
+                 nil)))
+      (a2ui-a2a-send-envelope
+       conn
+       (a2ui-json-parse "{\"version\":\"1.0\",\"action\":{\"name\":\"go\"}}")))
+    (should (string-match-p "\"forwardedProps\"" captured))
+    (should-not (string-match-p "\"jsonrpc\"" captured))
+    (should (string-match-p "action" captured))))
+
+(ert-deftest a2ui-json-embed-survives-non-ascii ()
+  ;; json-serialize returns a unibyte UTF-8 string; embedding it as a
+  ;; JSON value fails with "json-value-p" once it holds a non-ASCII
+  ;; character.  The action path depends on this round-tripping.
+  (let* ((text "\u044f\u0447\u043c\u0435\u043d\u044c")
+         (embedded (a2ui-json-embed (list (cons "crop" text)))))
+    (should (multibyte-string-p embedded))
+    (should (equal (a2ui--jget (a2ui-json-parse embedded) "crop") text))
+    ;; and the embedded string is itself serializable
+    (let* ((body (list (cons "content" embedded)))
+           (back (a2ui-json-parse (a2ui-json-serialize body))))
+      (should (equal (a2ui--jget (a2ui-json-parse (a2ui--jget back "content"))
+                                 "crop")
+                     text)))))
+
 (provide 'a2ui-test)

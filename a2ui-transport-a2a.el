@@ -146,12 +146,11 @@ events, one of which is a CUSTOM event carrying the A2UI envelope."
   "Return a fresh AG-UI run id."
   (format "run-%s" (format-time-string "%s%N")))
 
-(defun a2ui-a2a-agui-request (connection text)
-  "Return the AG-UI request body carrying TEXT over CONNECTION.
-The renderer capabilities travel in `forwardedProps', which is where an
-AG-UI agent reads them; without them the run fails with RUN_ERROR.
-Both capability keys are sent for the same reason as in A2A: v0.9 and
-v1.0 agents look under different names."
+(defun a2ui--agui-body (connection content)
+  "Return an AG-UI run body carrying CONTENT as the user message.
+The renderer capabilities travel in `forwardedProps', where an AG-UI
+agent reads them; without them the run fails with RUN_ERROR.  Both
+capability keys are sent for the same reason as in A2A."
   (let ((thread (or (a2ui--connection-context-id connection)
                     (format "a2ui-%s" (format-time-string "%s%N"))))
         (capabilities (a2ui-get-client-capabilities
@@ -161,10 +160,23 @@ v1.0 agents look under different names."
           (cons "messages"
                 (vector (list (cons "id" (format "m-%s" (format-time-string "%s%N")))
                               (cons "role" "user")
-                              (cons "content" text))))
+                              (cons "content" content))))
           (cons "forwardedProps"
                 (list (cons "a2uiRendererCapabilities" capabilities)
                       (cons "a2uiClientCapabilities" capabilities))))))
+
+(defun a2ui-a2a-agui-request (connection text)
+  "Return the AG-UI request body carrying TEXT over CONNECTION."
+  (a2ui--agui-body connection text))
+
+(defun a2ui-a2a-agui-action-request (connection envelope)
+  "Return the AG-UI run body reporting ENVELOPE over CONNECTION.
+AG-UI has no side channel for renderer events: an agent receives the
+A2UI message as the text of a new user turn in the same thread, which
+is what the reference integration does (`runTurn (JSON.stringify
+actionMessage)').  Sending it as JSON-RPC, as this client used to, is
+rejected with HTTP 400 by an AG-UI endpoint."
+  (a2ui--agui-body connection (a2ui-json-embed envelope)))
 
 (defun a2ui-a2a-request (connection text &optional method)
   "Return the JSON-RPC request for TEXT over CONNECTION.
@@ -526,7 +538,9 @@ options so `a2ui-disconnect' and the sentinel can reach it."
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
       (insert (a2ui-json-serialize
-               (a2ui-a2a-envelope-request connection envelope))))
+               (if (eq (a2ui-a2a-protocol connection) 'agui)
+                   (a2ui-a2a-agui-action-request connection envelope)
+                 (a2ui-a2a-envelope-request connection envelope)))))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))
     (a2ui--a2a-start-process connection file
                              (lambda (chunk)

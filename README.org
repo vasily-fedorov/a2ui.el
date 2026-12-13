@@ -114,6 +114,10 @@ that declare =acceptsInlineCatalogs= can then use them.
   capabilities in =forwardedProps= or the run ends with =RUN_ERROR=.
 - Authenticated endpoints: set =a2ui-authorization-header=, or the
   connection option =:authorization= to override it per connection.
+- Buttons work over both protocols.  A2A sends the action as a
+  =message/send= data part; AG-UI has no side channel, so the action
+  envelope is sent as the text of a new turn in the same thread, which is
+  what the reference integration does.
 
 * Tests
 
