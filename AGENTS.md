@@ -1,0 +1,118 @@
+# AGENTS.md
+
+Instructions for anyone — human or agent — working in this repository.
+
+## What this is
+
+`a2ui.el` is a native A2UI client and renderer for GNU Emacs 30.1+: it
+connects directly to A2A servers (JSON-RPC over HTTP/SSE) and MCP servers
+(stdio, Streamable HTTP) and renders the generative interfaces they send.
+No wrapper servers, no third-party Emacs packages; the only external
+process is `curl`.
+
+## Environment
+
+- GNU Emacs **30.1 or newer** is required (this machine has 30.2). Ubuntu's
+  packaged 29.3 cannot run the code: it lacks the native-JSON behaviour and
+  the `widget.el` fixes the renderer depends on. Do not "make it work on
+  29" — that is out of scope.
+- `curl` must be on `PATH`; the transports spawn it.
+- This clone has **no git remote**. Commit locally; never assume a push
+  target exists.
+
+## Commands
+
+All commands run from the repository root.
+
+```sh
+# Unit tests (190 tests, offline, no process or socket except the one
+# documented closed-port failure test).
+./test/run-tests.sh
+
+# One group: the argument is an ERT selector, a regexp on test names.
+./test/run-tests.sh "a2ui-mcp-"
+
+# Compilation gate: zero warnings, not merely zero errors.
+emacs --batch -Q -L . \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+Verify the test count two ways; a stale `.elc` inflates it:
+
+```sh
+./test/run-tests.sh | grep '^Ran'
+grep -c '^(ert-deftest' test/a2ui-test.el
+```
+
+Both numbers must agree. If the suite reports more, delete `*.elc` in the
+root and in `test/` and rerun.
+
+### Traps that have cost real time
+
+- **Never type `t` as the test selector.** `ert-run-tests-batch-and-exit`
+  treats the argument as a regexp against test names, so `t` silently drops
+  every test whose name lacks a "t". The runner's own no-argument path
+  passes `t` and is correct; the hazard is only a hand-typed selector.
+- **Always delete `.elc` after the compile gate**, otherwise the suite
+  loads compiled files and the counts drift.
+- **`json-parse-string` yields symbol keys and `json-serialize` rejects
+  string keys.** The `a2ui--keys->strings` / `a2ui--strings->symbols`
+  helpers exist for that boundary; do not bypass them.
+- **`let` initialises all values before binding**, so callbacks that close
+  over each other need `let*`.
+
+## Live stands
+
+`docs/testing.md` is the guide; `docs/e2e-report.md` holds the measured
+results. The short version:
+
+```sh
+# A2A: a scripted agent, no API key, deterministic.
+git clone --depth 1 https://github.com/a2ui-project/a2ui.git /tmp/a2ui-upstream
+cd /tmp/a2ui-upstream && uv sync --package a2ui-e2e-agent
+cd - && A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh
+
+# MCP: the recipe sample over stdio (mcp 1.x; the workspace lock has 2.x).
+cd /tmp/a2ui-upstream/samples/community/mcp/a2ui-over-mcp-recipe
+uv run --with 'mcp<2' python -m server --transport stdio
+```
+
+`root=nil` in the A2A stand output is correct for protocol 1.0 — do not
+"fix" it.
+
+## Boundaries
+
+- **Documentation lives in `docs/`** (`testing.md`, `e2e-report.md`, and
+  `docs/superpowers/{specs,plans}/` for the design and the task plan).
+  Scratch work belongs in `.superpowers/sdd/`, which is self-ignoring (its
+  own `.gitignore` contains `*`), and is not a deliverable. Do not commit
+  drafts.
+- **Never record a stand as passed without its pasted command output.** A
+  truthful SKIP with the failure message is the deliverable; a fabricated
+  PASS is not. `docs/e2e-report.md` records one SKIP (`restaurant_finder`
+  needs `GEMINI_API_KEY`) for exactly this reason.
+- **Comment only where the code cannot say it.** This package carries a
+  handful of `R<n>` comments; each marks a defect that was measured against
+  a real server and would otherwise be reintroduced by a well-meaning
+  "cleanup". Read them before simplifying a line that looks redundant.
+- Commit per logical change with a message in the existing style
+  (`feat(area): …`, `fix(area): …`, `docs: …`, `test(e2e): …`).
+- Do not reformat or restructure unrelated code while fixing a defect, and
+  do not add a dependency: the package targets Emacs built-ins plus `curl`.
+
+## Where to look
+
+| Task | File |
+|---|---|
+| how to install, connect and use it | `README.org` |
+| protocol messages, version detection, data model, registry | `a2ui-core.el` |
+| surfaces, regions, incremental patching, focus | `a2ui-render.el` |
+| a widget's appearance or behaviour | `a2ui-widgets.el` |
+| A2A wire format, SSE framing, capabilities metadata | `a2ui-transport-a2a.el` |
+| MCP handshake, tool calls, resource templates | `a2ui-transport-mcp.el` |
+| user-facing commands and key bindings | `a2ui.el` |
+| how to test, and what is not covered | `docs/testing.md` |
+| what was measured end to end | `docs/e2e-report.md` |
