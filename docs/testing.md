@@ -112,7 +112,13 @@ Two constraints that cost real debugging time:
 ### Stand D — AG-UI endpoint
 
 An AG-UI server has no agent card: it accepts a run and streams events,
-the A2UI payload arriving in a `CUSTOM` event named `a2ui`. Connect with
+and the surface arrives in an `ACTIVITY_SNAPSHOT` event whose
+`activityType` is `a2ui-surface`. Its A2UI envelopes travel in
+`content.a2ui_operations`, a JSON array in application order (a
+`deleteSurface` then a `createSurface` for the same id on every re-show),
+with `messageId` `a2ui-surface-<surfaceId>` and `replace` true. The legacy
+`CUSTOM` event named `a2ui` is still read for older servers, but neither
+the reference binding nor the demo server emits it now. Connect with
 `a2ui-connect-agui` (there is no version to negotiate), and set
 `a2ui-authorization-header` when the endpoint wants a bearer token.
 
@@ -120,9 +126,11 @@ What to expect, and the two traps:
 
 - capabilities must travel in `forwardedProps`; without them the run ends
   with `RUN_ERROR` and no UI;
-- the same envelope arrives as `updateComponents` and `updateDataModel`
-  events, so a surface can be legitimately empty when the agent sends
-  data-model updates only — that is the agent's choice, not a client bug;
+- the envelopes arrive as operations inside one snapshot's
+  `a2ui_operations`, not as `updateComponents` and `updateDataModel`
+  events of their own, so a surface can be legitimately empty when the
+  agent sends data-model operations only; that is the agent's choice, not
+  a client bug;
 - a `401` is a JSON body, not SSE, so it is reported as
   `TRANSPORT_ERROR` with the server's `detail` text rather than silently
   rendering nothing.

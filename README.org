@@ -61,8 +61,9 @@ plumbing.
   (a2ui-connect-mcp "http://localhost:8080/mcp")
 
   ;; AG-UI endpoint (no agent card).  It posts an agent run and streams
-  ;; events; the A2UI envelope rides in a CUSTOM event.  A token, if the
-  ;; endpoint wants one, comes from auth-source; see Authenticating.
+  ;; events; the surface rides in an ACTIVITY_SNAPSHOT event's
+  ;; content.a2ui_operations.  A token, if the endpoint wants one, comes
+  ;; from auth-source; see Authenticating.
   (a2ui-connect-agui "https://example.test/awp")
 
   ;; Replay a recorded stream: a JSON array of envelopes, JSONL, or one of
@@ -166,9 +167,12 @@ that declare =acceptsInlineCatalogs= can then use them.
   standard catalog.
 - Two wire protocols are spoken.  A2A wraps A2UI in JSON-RPC 2.0 and is
   negotiated from the agent card; AG-UI (use =a2ui-connect-agui=) posts a
-  run and streams events, with the envelope in a =CUSTOM= event named
-  =a2ui=.  An AG-UI endpoint has no agent card, and it needs renderer
-  capabilities in =forwardedProps= or the run ends with =RUN_ERROR=.
+  run and streams events, with the A2UI envelopes in the
+  =content.a2ui_operations= array of an =ACTIVITY_SNAPSHOT= event whose
+  =activityType= is =a2ui-surface=.  The legacy =CUSTOM= event named
+  =a2ui= is still read for older servers.  An AG-UI endpoint has no agent
+  card, and it needs renderer capabilities in =forwardedProps= or the run
+  ends with =RUN_ERROR=.
 - Authenticated endpoints: a bearer token is found through
   =auth-source=; see [[*Authenticating][Authenticating]].
 - Buttons work over both protocols.  A2A sends the action as a
