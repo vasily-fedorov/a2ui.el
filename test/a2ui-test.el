@@ -2271,6 +2271,39 @@ put JSON null into the model: `updateDataModel' deletes the key."
         "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"structuredContent\":{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}}}"))
       (should (= applied 1)))))
 
+(ert-deftest a2ui-mcp-action-payload-unwraps-the-envelope ()
+  ;; R38: a tool takes the action object, not the envelope.
+  (let* ((envelope (a2ui-json-parse
+                    "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"context\":{\"a\":1}}}"))
+         (payload (a2ui--mcp-action-payload envelope)))
+    (should (equal (a2ui--jget payload "name") "go"))
+    (should (a2ui--jget payload "context"))
+    (should-not (a2ui--jget payload "action"))))
+
+(ert-deftest a2ui-mcp-send-notifies-without-a-bound-tool ()
+  ;; R38: unbound means notify, never an invented tool name.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (sent nil))
+    (a2ui--mcp-set-option conn :send (lambda (request) (push request sent)))
+    (setf (a2ui--connection-send conn) (a2ui--mcp-action-sender conn))
+    (funcall (a2ui--connection-send conn)
+             (a2ui-json-parse "{\"action\":{\"name\":\"go\"}}"))
+    (should (= (length sent) 1))
+    (should (equal (a2ui--jget (car sent) "method")
+                   "notifications/a2ui/action"))))
+
+(ert-deftest a2ui-mcp-tool-error-is-reported ()
+  ;; R38: an isError result is a failure, not an empty render.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push (plist-get plist :code) errors)))))
+    (a2ui-mcp-handle-result
+     conn
+     (a2ui-json-parse
+      "{\"content\":[{\"type\":\"text\",\"text\":\"Unknown tool: a2ui_render\"}],\"isError\":true}"))
+    (should (equal errors '("TOOL_ERROR")))))
+
 (ert-deftest a2ui-mcp-dispatch-requests-resource-read ()
   (let* ((conn (a2ui-test--mcp-conn))
          (requested nil))

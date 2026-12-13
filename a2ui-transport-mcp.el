@@ -184,6 +184,17 @@ CALLBACK receives the resource text."
 
 (defun a2ui-mcp-handle-result (connection result)
   "Render the A2UI envelopes carried by an MCP tool RESULT."
+  ;; R38: a failed tool call arrives as a RESULT with `isError' set,
+  ;; not as a JSON-RPC error, so without this the failure is silent.
+  ;; JSON false parses to `:false', which is truthy in Lisp; only a
+  ;; literal `t' is the error flag, or every successful call reports.
+  (when (eq (a2ui--jget result "isError") t)
+    (a2ui--report-error
+     connection "TOOL_ERROR"
+     (string-trim
+      (mapconcat (lambda (item) (or (a2ui--jget item "text") ""))
+                 (append (a2ui--jget result "content") nil) " "))
+     'agent))
   (let ((uri (a2ui-mcp-resource-uri result)))
     (when uri
       (a2ui-mcp-read-resource
@@ -367,6 +378,35 @@ reported instead of parsed into a silent partial result (R36)."
                             (a2ui--mcp-send-stdio connection request)))
     process))
 
+(defun a2ui--mcp-action-payload (envelope)
+  "Return the payload of ENVELOPE for an MCP tool call.
+A tool takes the action or error object itself, not the envelope that
+wraps it: the recipe server's `action' tool reads `arguments.name' and
+`arguments.context' (R38, measured)."
+  (or (a2ui--jget envelope "action")
+      (a2ui--jget envelope "userAction")
+      (a2ui--jget envelope "error")
+      envelope))
+
+(defun a2ui--mcp-action-sender (connection)
+  "Return the `a2ui--connection-send' function for CONNECTION.
+With a `:tool' option the action travels as a `tools/call' of that
+tool; without one it is a `notifications/a2ui/action' notification
+carrying the envelope, as the design specifies.  An earlier revision
+invented a tool name instead, which the recipe server answered with a
+silent `Unknown tool' result (R38)."
+  (lambda (envelope &optional _meta)
+    (let ((tool (a2ui--mcp-option connection :tool nil)))
+      (if tool
+          (a2ui-mcp-call
+           connection "tools/call"
+           (list (cons "name" tool)
+                 (cons "arguments" (a2ui--mcp-action-payload envelope))))
+        (funcall (a2ui--mcp-option connection :send (lambda (_request) nil))
+                 (list (cons "jsonrpc" "2.0")
+                       (cons "method" "notifications/a2ui/action")
+                       (cons "params" envelope)))))))
+
 (defun a2ui-mcp-connect (command-or-url &optional name)
   "Connect to an MCP server and return the connection.
 COMMAND-OR-URL is a list (program and arguments) for a stdio server
@@ -388,11 +428,7 @@ or a URL string for a Streamable HTTP server."
                                   (a2ui--mcp-send-http connection request))))
       (a2ui--mcp-start-stdio connection command-or-url))
     (setf (a2ui--connection-send connection)
-          (lambda (envelope &optional _meta)
-            (a2ui-mcp-call connection "tools/call"
-                           (list (cons "name" (a2ui--mcp-option
-                                               connection :tool "a2ui_render"))
-                                 (cons "arguments" envelope)))))
+          (a2ui--mcp-action-sender connection))
     (a2ui--buffer-create connection)
     (a2ui--mcp-handshake connection)
     (setf (a2ui--connection-state connection) 'ready)
