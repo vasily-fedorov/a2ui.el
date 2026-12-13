@@ -96,7 +96,7 @@ a `mimeType'."
       uri)))
 
 (defun a2ui--mcp-envelope-p (value)
-  "Return non-nil when VALUE looks like an A2UI envelope."
+  "Return non-nil when VALUE is an A2UI envelope."
   (and (a2ui--jobject-p value)
        (seq-some (lambda (key) (a2ui--jhas value key)) a2ui--envelope-keys)))
 
@@ -187,7 +187,8 @@ CALLBACK receives the resource text."
        (when callback (funcall callback text))))))
 
 (defun a2ui-mcp-handle-result (connection result)
-  "Render the A2UI envelopes carried by an MCP tool RESULT."
+  "Render the A2UI envelopes carried by an MCP tool RESULT.
+The result belongs to CONNECTION."
   ;; R38: a failed tool call arrives as a RESULT with `isError' set,
   ;; not as a JSON-RPC error, so without this the failure is silent.
   ;; JSON false parses to `:false', which is truthy in Lisp; only a
@@ -289,7 +290,7 @@ instead of rendered."
   (a2ui--mcp-buffer-text buffer))
 
 (defun a2ui--mcp-http-valid-p (body)
-  "Return non-nil when BODY looks like a whole response.
+  "Return non-nil when BODY is a whole response.
 A JSON body is whole when it parses; an SSE body when it ends on a
 complete line.  Any SSE field opens a body - `id:' and a `:' comment
 are as legal as `data:' - so the detector uses the shared
@@ -475,7 +476,8 @@ silent `Unknown tool' result (R38)."
 (defun a2ui-mcp-connect (command-or-url &optional name)
   "Connect to an MCP server and return the connection.
 COMMAND-OR-URL is a list (program and arguments) for a stdio server
-or a URL string for a Streamable HTTP server."
+or a URL string for a Streamable HTTP server.  NAME names the
+connection."
   (let ((connection (a2ui--make-connection
                      :name (or name "mcp")
                      :kind 'mcp

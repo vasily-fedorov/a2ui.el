@@ -360,7 +360,7 @@ this prefix concatenated with \"v0.9\" and the like.")
       (and (member version a2ui-known-versions) version))))
 
 (defun a2ui--has-at-key-p (value)
-  "Return non-nil when VALUE contains an object key starting with @.
+  "Return non-nil when VALUE can hold an @ key somewhere inside.
 v1.0 reserves that namespace for system bindings and envelope keys."
   (cond
    ((vectorp value) (seq-some #'a2ui--has-at-key-p (append value nil)))
@@ -372,7 +372,7 @@ v1.0 reserves that namespace for system bindings and envelope keys."
    (t nil)))
 
 (defun a2ui--v10-shape-p (message)
-  "Return non-nil when MESSAGE uses v1.0 shapes.
+  "Return non-nil when MESSAGE has v1.0 shapes.
 The @ keys can sit deep inside a component, so the whole message is
 scanned rather than only its top level."
   (or (seq-some (lambda (key) (a2ui--jhas message key)) a2ui--v10-keys)
@@ -446,10 +446,18 @@ The envelope `version' field wins, then the envelope shape."
           :props (a2ui--normalize-props version props)
           :raw raw)))
 
-(defun a2ui--node-id (node) (plist-get node :id))
-(defun a2ui--node-type (node) (plist-get node :type))
-(defun a2ui--node-props (node) (plist-get node :props))
-(defun a2ui--node-raw (node) (plist-get node :raw))
+(defun a2ui--node-id (node)
+  "Return the id of NODE."
+  (plist-get node :id))
+(defun a2ui--node-type (node)
+  "Return the component type of NODE."
+  (plist-get node :type))
+(defun a2ui--node-props (node)
+  "Return the property alist of NODE."
+  (plist-get node :props))
+(defun a2ui--node-raw (node)
+  "Return the raw JSON value of NODE."
+  (plist-get node :raw))
 
 (defun a2ui--node-prop (node key)
   "Return the normalized property KEY of NODE, or nil."
@@ -461,8 +469,8 @@ The envelope `version' field wins, then the envelope shape."
 
 (defun a2ui--child-ids (node prop)
   "Return static child ids of NODE stored under PROP.
-Understands a bare array, {\"array\": [...]} and
-{\"explicitList\": [...]}."
+PROP names the property that holds the children.  Understands a
+bare array, {\"array\": [...]} and {\"explicitList\": [...]}."
   (let* ((value (a2ui--unwrap-raw (a2ui--node-prop node prop)))
          (list (cond
                 ((vectorp value) value)
@@ -473,9 +481,10 @@ Understands a bare array, {\"array\": [...]} and
     (and (vectorp list) (append list nil))))
 
 (defun a2ui--child-template (node prop)
-  "Return (COMPONENT-ID . PATH) when NODE uses a list template.
-Understands v0.8 {\"template\": {...}} and v0.9+ {\"componentId\":
-..., \"path\": ...}; returns nil for static children."
+  "Return (COMPONENT-ID . PATH) when NODE has a list template.
+PROP names the property that holds the children.  Understands v0.8
+{\"template\": {...}} and v0.9+ {\"componentId\": ..., \"path\": ...};
+returns nil for static children."
   (let ((value (a2ui--unwrap-raw (a2ui--node-prop node prop))))
     (when (a2ui--jobject-p value)
       (let ((template (a2ui--jget value "template")))
@@ -620,7 +629,8 @@ patch only those regions."
       t)))
 
 (defun a2ui--handle-create-surface (connection payload version)
-  "Handle createSurface (v0.9+) or beginRendering (v0.8) PAYLOAD."
+  "Handle createSurface (v0.9+) or beginRendering (v0.8) PAYLOAD.
+CONNECTION is the connection the PAYLOAD arrived on."
   (let* ((id (a2ui--jget payload "surfaceId"))
          (existing (a2ui--surface-get connection id)))
     (cond
@@ -651,7 +661,8 @@ patch only those regions."
         (list :surface surface :redraw id))))))
 
 (defun a2ui--handle-update-components (connection payload version)
-  "Handle updateComponents (v0.9+) or surfaceUpdate (v0.8) PAYLOAD."
+  "Handle updateComponents (v0.9+) or surfaceUpdate (v0.8) PAYLOAD.
+CONNECTION is the connection the PAYLOAD arrived on."
   (let* ((id (a2ui--jget payload "surfaceId"))
          (surface (a2ui--surface-ensure connection id version))
          (changed (a2ui--surface-set-components
@@ -659,7 +670,8 @@ patch only those regions."
     (list :surface surface :dirty changed)))
 
 (defun a2ui--handle-update-data (connection payload version)
-  "Handle dataModelUpdate (v0.8) or updateDataModel (v0.9+) PAYLOAD."
+  "Handle dataModelUpdate (v0.8) or updateDataModel (v0.9+) PAYLOAD.
+CONNECTION is the connection the PAYLOAD arrived on."
   (let* ((id (a2ui--jget payload "surfaceId"))
          (surface (a2ui--surface-ensure connection id version))
          (ops (a2ui--data-ops version payload))
@@ -669,7 +681,7 @@ patch only those regions."
           :paths (mapcar #'cadr ops))))
 
 (defun a2ui--handle-delete-surface (connection payload)
-  "Handle deleteSurface PAYLOAD."
+  "Handle deleteSurface PAYLOAD on CONNECTION."
   (let ((id (a2ui--jget payload "surfaceId")))
     (remhash id (a2ui--connection-surfaces connection))
     (setf (a2ui--connection-surface-order connection)
@@ -680,8 +692,8 @@ patch only those regions."
 (defun a2ui-handle-message (connection message &optional transport-version)
   "Apply MESSAGE received by CONNECTION.
 TRANSPORT-VERSION is the version negotiated with the server.  Return
-a plist with :surface, :dirty (component ids to patch), :redraw
-(surface id to redraw), :data-changed and :removed."
+a plist with :surface, :dirty the component ids to patch, :redraw
+the surface id to redraw, :data-changed and :removed."
   (let ((version (or (a2ui-detect-version message transport-version)
                      (a2ui--connection-version connection)))
         (envelope nil))
@@ -735,7 +747,7 @@ which is what list iterators rely on."
    (t (concat context-path "/" pointer))))
 
 (defun a2ui--resolve-call (name args context-path surface)
-  "Resolve the function call NAME with ARGS in CONTEXT-PATH."
+  "Resolve the function call NAME with ARGS in CONTEXT-PATH and SURFACE."
   (pcase name
     ((or "@index" "index")
      (let ((match (and (stringp context-path)
@@ -986,7 +998,8 @@ Actions listed here run locally and are not sent to the server.")
   (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))
 
 (defun a2ui--resolve-context-value (value context-path surface)
-  "Resolve a context VALUE, which may be a path binding or a literal."
+  "Resolve a context VALUE against CONTEXT-PATH and SURFACE.
+The value may be a path binding or a literal."
   (if (and (a2ui--jobject-p value)
            (or (a2ui--jhas value "path") (a2ui--jhas value "@path")))
       (a2ui-resolve-value (a2ui--normalize-value "v0.9" value)
@@ -996,7 +1009,7 @@ Actions listed here run locally and are not sent to the server.")
 (defun a2ui--action-context (raw context-path surface)
   "Normalize the component action context RAW into an object.
 v0.8 uses an array of {key, value}; v0.9+ uses an object.  Both
-resolve path bindings against SURFACE."
+resolve path bindings against CONTEXT-PATH and SURFACE."
   (cond
    ((null raw) nil)
    ((vectorp raw)

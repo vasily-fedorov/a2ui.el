@@ -91,9 +91,11 @@ of falling through to the next candidate or a placeholder."
 
 (defun a2ui--render-inline-children (node prop surface context)
   "Render the children of NODE stored under PROP on one line.
-Understands both an id list and a list template, which is what a
-horizontal Row or List needs; the template instances are rendered
-with their own iterator path so relative bindings resolve."
+SURFACE is the surface being rendered and CONTEXT is the iterator
+context the bindings resolve against.  Understands both an id list
+and a list template, which is what a horizontal Row or List needs;
+the template instances are rendered with their own iterator path so
+relative bindings resolve."
   (let ((ids (a2ui--child-ids node prop))
         (template (a2ui--child-template node prop))
         (first t))
@@ -456,7 +458,8 @@ Understands v0.8 {name, context} and v0.9+ {event: {name, context}}."
 
 (defun a2ui--node-label (node context surface)
   "Return the visible label of NODE.
-A Button usually points at a child Text component."
+A Button usually points at a child Text component; CONTEXT and
+SURFACE resolve the bindings."
   (let ((child (a2ui--string node "child" context surface)))
     (or (and child
              (let ((child-node (gethash child (a2ui--surface-components surface))))
@@ -475,15 +478,16 @@ A binding may resolve to a string or to JSON null, neither of which
 
 (defun a2ui--insert-label (node context surface)
   "Insert the label of NODE followed by \": \", unless it has none.
-A bare label separator in front of a field reads as an empty label."
+CONTEXT and SURFACE resolve the label binding.  A bare separator in
+front of a field reads as an empty label."
   (when-let ((label (a2ui--text node "label" context surface)))
     (a2ui--insert-chrome (concat label ": "))))
 
 (defun a2ui--node-containing-point (surface)
   "Return the id of the innermost recorded node of SURFACE at point.
 Typed text inside an `editable-field' carries no `a2ui-node'
-property, so fall back to the recorded regions: the smallest one
-that contains point is the node the user is working in."
+property, so fall back to the recorded regions of SURFACE: the
+smallest one holding point is the node the user is working in."
   (or (get-text-property (point) 'a2ui-node)
       (let ((best nil)
             (best-span nil))
@@ -604,7 +608,7 @@ editing, so the caller passes an id instead."
   "Return the visible label for option ITEM.
 A null or empty resolved label counts as absent, so it falls through
 to the value and then to a placeholder instead of rendering `:null'
-or an invisible tag."
+or an invisible tag.  CONTEXT and SURFACE resolve the bindings."
   (let* ((label (a2ui-resolve-value (a2ui--jget item "label")
                                     context surface))
          (label (if (and (stringp label) (not (string-empty-p label)))
@@ -616,7 +620,8 @@ or an invisible tag."
     (or label value "?")))
 
 (defun a2ui--options (node context surface)
-  "Return the option list of NODE as a list of (LABEL . VALUE)."
+  "Return the option list of NODE as a list of (LABEL . VALUE).
+CONTEXT and SURFACE resolve the bindings."
   (let ((raw (a2ui--unwrap-raw (a2ui--node-prop node "options"))))
     (when (vectorp raw)
       (mapcar (lambda (item)

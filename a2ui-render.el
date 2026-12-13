@@ -168,7 +168,8 @@ AFTER the destructive edit, never before it."
      (t (list a2ui-catalog-extensions a2ui-catalog-standard)))))
 
 (defun a2ui--tag-node (start end id)
-  "Tag text between START and END that carries no `a2ui-node' yet."
+  "Tag text between START and END with ID.
+Only text that carries no `a2ui-node' property yet is tagged."
   (let ((position (if (markerp start) (marker-position start) start))
         (limit (if (markerp end) (marker-position end) end)))
     (while (< position limit)
@@ -178,8 +179,10 @@ AFTER the destructive edit, never before it."
         (setq position next)))))
 
 (defun a2ui--render-node (connection surface id &optional context-path)
-  "Render component ID of SURFACE at point.
-Return the (START . END) marker pair recorded for the node."
+  "Render the component ID of SURFACE at point.
+CONNECTION reports render failures, and CONTEXT-PATH is the iterator
+path of the node, if any.  The return value is the recorded marker
+pair for the node."
   (let ((start (copy-marker (point) nil))
         (node (gethash id (a2ui--surface-components surface))))
     (cond
@@ -226,7 +229,9 @@ a new line."
                      child-id context-path))
 
 (defun a2ui--render-children (node prop surface context-path)
-  "Render the children of NODE stored under PROP."
+  "Render the children of NODE stored under PROP.
+SURFACE is the surface being rendered and CONTEXT-PATH is the
+iterator path the children are resolved against."
   (let ((ids (a2ui--child-ids node prop))
         (template (a2ui--child-template node prop)))
     (cond
@@ -439,7 +444,8 @@ list, and a tabs/tabItems array of {title, child} objects."
     parents))
 
 (defun a2ui--has-dirty-ancestor (parents id dirty)
-  "Return non-nil when ID has an ancestor listed in DIRTY."
+  "Return non-nil when ID has an ancestor listed in DIRTY.
+PARENTS is the child-to-parent map built by the helper above."
   (let ((parent (gethash id parents))
         (found nil))
     (while (and parent (not found))
@@ -449,15 +455,17 @@ list, and a tabs/tabItems array of {title, child} objects."
     found))
 
 (defun a2ui--dirty-roots (surface ids)
-  "Return the ids of IDS that have no ancestor in IDS.
-Re-rendering the topmost node also refreshes its descendants."
+  "Return the ids in IDS of SURFACE that have no ancestor in IDS.
+Re-rendering the topmost node of SURFACE also refreshes its
+descendants."
   (let ((parents (a2ui--surface-parents surface))
         (ids (seq-uniq ids)))
     (seq-filter (lambda (id) (not (a2ui--has-dirty-ancestor parents id ids)))
                 ids)))
 
 (defun a2ui--node-region (surface id)
-  "Return the (START . END) marker pair recorded for ID, or nil."
+  "Return the (START . END) marker pair recorded for ID in SURFACE.
+The marker pair is nil when the node was never rendered."
   (let ((region (gethash id (a2ui--surface-regions surface))))
     (and region
          (marker-position (car region))
@@ -465,7 +473,8 @@ Re-rendering the topmost node also refreshes its descendants."
          region)))
 
 (defun a2ui--save-focus (surface)
-  "Return (ID . OFFSET) of the node at point in SURFACE, or nil."
+  "Return (ID . OFFSET) of the node at point in SURFACE, or nil.
+ID is the node id and OFFSET is the point offset into its region."
   (let ((id (get-text-property (point) 'a2ui-node)))
     (when id
       (let ((region (gethash id (a2ui--surface-regions
@@ -474,7 +483,7 @@ Re-rendering the topmost node also refreshes its descendants."
           (cons id (- (point) (marker-position (car region)))))))))
 
 (defun a2ui--restore-focus (mark &optional surface)
-  "Move point to MARK, a (ID . OFFSET) pair."
+  "Move point to MARK, a (ID . OFFSET) pair, in SURFACE."
   (when mark
     (let* ((region (gethash (car mark)
                             (a2ui--surface-regions

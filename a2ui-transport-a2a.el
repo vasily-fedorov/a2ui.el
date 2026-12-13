@@ -148,6 +148,7 @@ events, one of which is a CUSTOM event carrying the A2UI envelope."
 
 (defun a2ui--agui-body (connection content)
   "Return an AG-UI run body carrying CONTENT as the user message.
+The body is built for the protocol version and thread of CONNECTION.
 The renderer capabilities travel in `forwardedProps', where an AG-UI
 agent reads them; without them the run fails with RUN_ERROR.  Both
 capability keys are sent for the same reason as in A2A."
@@ -273,7 +274,8 @@ form is the only reliable key."
       nil)))
 
 (defun a2ui-a2a-event-envelopes (connection event)
-  "Return the A2UI envelopes carried by one SSE EVENT."
+  "Return the A2UI envelopes carried by one SSE EVENT.
+The envelopes are those of CONNECTION."
   (let* ((data (plist-get event :data))
          (blank (or (null data) (string-blank-p data)))
          (payload (unless blank
@@ -345,7 +347,8 @@ form is the only reliable key."
     (a2ui-a2a-handle-event connection event)))
 
 (defun a2ui-a2a-envelope-request (connection envelope)
-  "Return a message/send JSON-RPC request carrying ENVELOPE."
+  "Return a message/send JSON-RPC request on CONNECTION.
+The request carries ENVELOPE as its only part."
   (let* ((version (a2ui--connection-version connection))
          (message (a2ui--with-task-fields
                    connection
