@@ -479,6 +479,24 @@ A bare label separator in front of a field reads as an empty label."
   (when-let ((label (a2ui--text node "label" context surface)))
     (a2ui--insert-chrome (concat label ": "))))
 
+(defun a2ui--node-containing-point (surface)
+  "Return the id of the innermost recorded node of SURFACE at point.
+Typed text inside an `editable-field' carries no `a2ui-node'
+property, so fall back to the recorded regions: the smallest one
+that contains point is the node the user is working in."
+  (or (get-text-property (point) 'a2ui-node)
+      (let ((best nil)
+            (best-span nil))
+        (maphash (lambda (id region)
+                   (let ((start (marker-position (car region)))
+                         (end (marker-position (cdr region))))
+                     (when (and start end (<= start (point)) (< (point) end))
+                       (when (or (null best-span) (< (- end start) best-span))
+                         (setq best id
+                               best-span (- end start))))))
+                 (a2ui--surface-regions surface))
+        best)))
+
 (defun a2ui--write-path (path value surface &optional force-id)
   "Write VALUE at PATH in SURFACE and redraw bound nodes.
 The node containing point is skipped, because a field's `:notify'
@@ -488,7 +506,7 @@ widget whose action must refresh its own readout.  A boolean force
 would repaint every bound node, including a field the user is
 editing, so the caller passes an id instead."
   (when (and path (a2ui-set-data-value path value surface))
-    (let ((active (get-text-property (point) 'a2ui-node))
+    (let ((active (a2ui--node-containing-point surface))
           (mark (copy-marker (point))))
       (unwind-protect
           (dolist (id (a2ui-bindings-referencing surface path))

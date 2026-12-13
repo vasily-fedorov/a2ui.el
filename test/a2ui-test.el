@@ -1834,5 +1834,61 @@ put JSON null into the model: `updateDataModel' deletes the key."
           (should-not (condition-case nil (progn (insert "z") nil) (error t)))
           (should (equal (widget-value live) "z5")))))))
 
+(ert-deftest a2ui-widget-text-field-keeps-typed-text-when-sibling-writes ()
+  ;; Typed characters live in the field's overlay but outside the node's
+  ;; tagged span, so `get-text-property' at point returns nil while the
+  ;; caret sits in them.  The field was then not recognised as the node
+  ;; containing point and got rebuilt from the model, discarding the
+  ;; edit in progress.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"v\":5}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        (goto-char (widget-field-start field))
+        (insert "abc")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
+                       "abc5"))
+        ;; Point inside the typed text: the character there carries no
+        ;; `a2ui-node' property, which is what broke the lookup.
+        (goto-char (widget-field-start field))
+        (should-not (get-text-property (point) 'a2ui-node))
+        (widget-apply-action
+         (a2ui-test--find-widget
+          (lambda (widget)
+            (and (eq (widget-type widget) 'push-button)
+                 (equal (widget-get widget :tag) "+")))))
+        ;; The Slider counts from 0: its press advances the model to 1.
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1))
+        ;; The field kept its own text instead of taking the model value.
+        (let ((live (a2ui-test--find-widget
+                     (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+          (should live)
+          (should (equal (widget-value live) "abc5"))
+          (should-not (condition-case nil (progn (insert "d") nil) (error t)))
+          (should (equal (widget-value live) "dabc5")))))))
+
+(ert-deftest a2ui-widget-node-containing-point-falls-back-to-regions ()
+  ;; The lookup must name the field's node while the caret sits in text
+  ;; that carries no `a2ui-node' property.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/name\"}}]"
+                  "{\"name\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        (goto-char (widget-field-start field))
+        (insert "hi")
+        (goto-char (widget-field-start field))
+        (should-not (get-text-property (point) 'a2ui-node))
+        (should (equal (a2ui--node-containing-point surface) "root"))))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
