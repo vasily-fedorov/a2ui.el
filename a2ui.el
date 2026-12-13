@@ -1,0 +1,241 @@
+;;; a2ui.el --- Native A2UI client for Emacs  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 The a2ui.el contributors
+
+;; Author: a2ui.el contributors
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "30.1"))
+;; Keywords: tools, hypermedia
+;; SPDX-License-Identifier: Apache-2.0
+
+;;; Commentary:
+
+;; Entry point for the native A2UI client: interactive commands and
+;; the public facade over the protocol core, renderer, widget catalog
+;; and transports.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'pp)
+(require 'a2ui-core)
+(require 'a2ui-render)
+(require 'a2ui-widgets)
+(require 'a2ui-transport-a2a)
+(require 'a2ui-transport-mcp)
+
+(defconst a2ui-version "0.1.0"
+  "Version of the a2ui.el package.")
+
+;;;; File transport
+
+(defun a2ui--feed-file-content (connection content &optional simulate)
+  "Feed the A2UI stream CONTENT into CONNECTION.
+CONTENT is a JSON array of envelopes or newline-delimited JSON.  With
+SIMULATE non-nil the content is fed one character at a time through
+the incremental parsers, which is how the parsers get exercised
+against byte-level streaming."
+  (let ((trimmed (string-trim content))
+        (envelopes nil))
+    (cond
+     ((string-prefix-p "[" trimmed)
+      (setq envelopes (append (a2ui-json-parse trimmed) nil)))
+     (simulate
+      (let ((state (a2ui--make-jsonl)))
+        (dotimes (index (length content))
+          (setq envelopes
+                (append envelopes
+                        (a2ui-jsonl-feed
+                         state (substring content index (1+ index))))))))
+     (t
+      (setq envelopes (a2ui-jsonl-feed (a2ui--make-jsonl) content))))
+    (dolist (envelope envelopes)
+      ;; A replayed stream has no wire, so the envelopes themselves are
+      ;; the protocol log this connection can show.
+      (push (list (float-time) 'received (a2ui-json-serialize envelope))
+            (a2ui--connection-log connection))
+      (a2ui-apply-result
+       connection
+       (a2ui-handle-message connection envelope
+                            (a2ui--connection-version connection)))))
+  (a2ui--flush connection))
+
+;;;###autoload
+(defun a2ui-render-file (file &optional simulate)
+  "Render the A2UI stream in FILE in a new buffer.
+FILE may hold a JSON array of envelopes or newline-delimited JSON.
+With SIMULATE non-nil the content is fed one character at a time."
+  (interactive "fA2UI stream file: \nP")
+  (let* ((name (file-name-base file))
+         (connection (a2ui--make-connection
+                      :name name :kind 'file :version "v1.0" :state 'ready
+                      :options (list :seen (make-hash-table :test #'equal)))))
+    (setf (a2ui--connection-send connection)
+          (lambda (&rest _) (user-error "This surface is read-only")))
+    (a2ui--buffer-create connection)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (a2ui--feed-file-content connection (buffer-string) simulate))
+    (unless noninteractive
+      (pop-to-buffer (a2ui--connection-buffer connection)))
+    connection))
+
+;;;; Connections
+
+(defun a2ui--connection-required ()
+  "Return the current connection or signal a user error."
+  (or a2ui--current-connection
+      (user-error "No A2UI connection in this buffer")))
+
+;;;###autoload
+(defun a2ui-connect-a2a (url &optional version name)
+  "Connect to the A2A server at URL and display its surfaces.
+VERSION forces a protocol version; NAME names the buffer."
+  (interactive "sA2A endpoint URL: \nsProtocol version (empty for auto): ")
+  (let* ((version (and (stringp version) (not (string-empty-p version)) version))
+         (connection (a2ui-a2a-connect url version name)))
+    (unless noninteractive
+      (pop-to-buffer (a2ui--connection-buffer connection))
+      (message "Connected to %s using %s" url
+               (a2ui--connection-version connection)))
+    connection))
+
+;;;###autoload
+(defun a2ui-connect-mcp (target &optional name)
+  "Connect to an MCP server.
+TARGET is a URL or a shell-like command line for a stdio server."
+  (interactive "sMCP URL or command: \nsBuffer name: ")
+  (let* ((target (string-trim target))
+         (connection (a2ui-mcp-connect
+                      (if (string-match-p "\\`https?://" target)
+                          target
+                        (split-string-and-unquote target))
+                      name)))
+    (unless noninteractive
+      (pop-to-buffer (a2ui--connection-buffer connection)))
+    connection))
+
+(defun a2ui--connection-by-buffer (buffer)
+  "Return the connection rendered in BUFFER, or nil."
+  (and (buffer-live-p buffer)
+       (buffer-local-value 'a2ui--current-connection buffer)))
+
+;;;###autoload
+(defun a2ui-disconnect ()
+  "Close the A2UI connection of the current buffer."
+  (interactive)
+  (let* ((connection (a2ui--connection-required))
+         (process (plist-get (a2ui--connection-options connection) :process)))
+    (when (process-live-p process)
+      (delete-process process))
+    (setf (a2ui--connection-state connection) 'closed)
+    (message "Disconnected %s" (a2ui--connection-name connection))))
+
+;;;###autoload
+(defun a2ui-send-message (text)
+  "Send TEXT to the agent of the current connection."
+  (interactive "sMessage: ")
+  (let ((connection (a2ui--connection-required)))
+    (unless (eq (a2ui--connection-kind connection) 'mcp)
+      (a2ui-a2a-send-text connection text))
+    (when (eq (a2ui--connection-kind connection) 'mcp)
+      ;; R38: never invent a tool name.  A bound `:tool' gets the prompt
+      ;; as its arguments; with no binding the message goes out as the
+      ;; standard A2UI action notification, matching the action path.
+      (let ((tool (a2ui--mcp-option connection :tool nil)))
+        (if tool
+            (a2ui-mcp-call connection "tools/call"
+                           (list (cons "name" tool)
+                                 (cons "arguments"
+                                       (list (cons "prompt" text)))))
+          (funcall (a2ui--mcp-option connection :send (lambda (_request) nil))
+                   (list (cons "jsonrpc" "2.0")
+                         (cons "method" "notifications/a2ui/action")
+                         (cons "params"
+                               (list (cons "action"
+                                           (list (cons "name" "message")
+                                                 (cons "context"
+                                                       (list (cons "text" text)))))))))
+        (a2ui--flush connection))))
+    text))
+
+(defun a2ui-show-log ()
+  "Show the raw protocol log of the current connection."
+  (interactive)
+  (let* ((connection (a2ui--connection-required))
+         (buffer (get-buffer-create
+                  (format "*a2ui-log:%s*" (a2ui--connection-name connection)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (dolist (entry (reverse (a2ui--connection-log connection)))
+          (insert (format "%s %S %s\n" (nth 0 entry) (nth 1 entry)
+                          (mapconcat #'identity (cddr entry) " "))))
+        (special-mode)))
+    (unless noninteractive (pop-to-buffer buffer))
+    buffer))
+
+(defun a2ui--surface-at-point ()
+  "Return the surface rendered at point, or signal a user error.
+Inspection commands run from the finished buffer, where
+`a2ui--current-surface' is no longer bound, so the surface is found
+through the node recorded at point."
+  (let* ((connection (a2ui--connection-required))
+         (id (get-text-property (point) 'a2ui-node))
+         (order (a2ui--connection-surface-order connection))
+         (surface (or (and id
+                           (seq-find
+                            (lambda (candidate)
+                              (gethash id (a2ui--surface-regions candidate)))
+                            (delq nil (mapcar (lambda (each)
+                                                (a2ui--surface-get connection each))
+                                              order))))
+                      (a2ui--surface-get connection (car order)))))
+    (or surface (user-error "No surface at point"))))
+
+(defun a2ui-show-data-model ()
+  "Show the data model of the surface at point."
+  (interactive)
+  (let* ((surface (a2ui--surface-at-point))
+         (buffer (get-buffer-create
+                  (format "*a2ui-data:%s*" (a2ui--surface-id surface)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (pp-to-string (a2ui--surface-data surface)))
+        (emacs-lisp-mode)))
+    (unless noninteractive (pop-to-buffer buffer))
+    buffer))
+
+(defun a2ui-show-surface-json ()
+  "Show the raw component definitions of the surface at point."
+  (interactive)
+  (let* ((surface (a2ui--surface-at-point))
+         (buffer (get-buffer-create
+                  (format "*a2ui-json:%s*" (a2ui--surface-id surface)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (a2ui-json-serialize
+                 (vconcat
+                  (let (nodes)
+                    (maphash (lambda (_id node) (push (a2ui--node-raw node) nodes))
+                             (a2ui--surface-components surface))
+                    (nreverse nodes)))))
+        (js-mode)))
+    (unless noninteractive (pop-to-buffer buffer))
+    buffer))
+
+;;;; Mode key bindings
+
+(with-eval-after-load 'a2ui-render
+  (define-key a2ui-mode-map (kbd "C-c C-c") #'a2ui-send-message)
+  (define-key a2ui-mode-map (kbd "C-c C-l") #'a2ui-show-log)
+  (define-key a2ui-mode-map (kbd "C-c C-d") #'a2ui-show-data-model)
+  (define-key a2ui-mode-map (kbd "C-c C-v") #'a2ui-show-surface-json)
+  (define-key a2ui-mode-map (kbd "C-c C-k") #'a2ui-disconnect))
+
+(provide 'a2ui)
+;;; a2ui.el ends here

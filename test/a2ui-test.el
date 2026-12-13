@@ -12,6 +12,7 @@
 (require 'a2ui-widgets)
 (require 'a2ui-transport-a2a)
 (require 'a2ui-transport-mcp)
+(require 'a2ui)
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -2315,6 +2316,43 @@ put JSON null into the model: `updateDataModel' deletes the key."
        (a2ui-json-parse
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"_meta\":{\"org.a2ui/ui\":\"a2ui://layouts/login\"}}}"))
       (should (equal requested "a2ui://layouts/login")))))
+
+;;; Facade
+
+(ert-deftest a2ui-render-file-jsonl ()
+  (let* ((file (make-temp-file "a2ui_stream" nil ".jsonl"))
+         (buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}\n")
+            (insert "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"from file\"}]}}\n"))
+          (let ((connection (a2ui-render-file file t)))
+            (setq buffer (a2ui--connection-buffer connection))
+            (with-current-buffer buffer
+              (should (string-match-p "from file" (buffer-string))))))
+      (delete-file file)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-render-file-json-array ()
+  (let* ((file (make-temp-file "a2ui_stream" nil ".json"))
+         (buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "[{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}},{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"array form\"}]}}]"))
+          (let ((connection (a2ui-render-file file)))
+            (setq buffer (a2ui--connection-buffer connection))
+            (with-current-buffer buffer
+              (should (string-match-p "array form" (buffer-string))))))
+      (delete-file file)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-send-message-requires-connection ()
+  (with-temp-buffer
+    (a2ui-mode)
+    (setq-local a2ui--current-connection nil)
+    (should-error (a2ui-show-log))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
