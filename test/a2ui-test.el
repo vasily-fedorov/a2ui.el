@@ -991,8 +991,17 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "╭" (buffer-string)))
+      (should (string-match-p "╰" (buffer-string)))
       (should (string-match-p "inside" (buffer-string)))
-      (should (string-match-p "─\\{5,\\}" (buffer-string))))))
+      ;; The Card's own border already matches a run of `─', so this
+      ;; alone would not prove the Divider rendered.
+      (should (string-match-p "─\\{5,\\}" (buffer-string)))))
+  ;; A bare Divider must produce a run of `─' that no border can supply.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Divider\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "─\\{10,\\}" (buffer-string))))))
 
 (ert-deftest a2ui-widget-list-template ()
   (let* ((result (a2ui-test--render-surface
@@ -1060,6 +1069,68 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "Alpha  Beta" (buffer-string))))))
+
+(ert-deftest a2ui-widget-parent-edges-single-id-and-tabs ()
+  ;; `child', v1.0 `tabs' and v0.8 `tabItems' all reference children
+  ;; through IR forms such as (:lit "inner"), so a `stringp' test on the
+  ;; unwrapped property never matched and every parent edge was lost.
+  (let* ((conn (a2ui-test--conn))
+         (card (a2ui--surface-ensure conn "card" "v1.0"))
+         (tabs10 (a2ui--surface-ensure conn "tabs10" "v1.0"))
+         (tabs08 (a2ui--surface-ensure conn "tabs08" "v0.8")))
+    (a2ui--surface-set-components
+     card
+     (a2ui-json-parse
+      "[{\"id\":\"root\",\"component\":\"Card\",\"child\":\"inner\"},{\"id\":\"inner\",\"component\":\"Column\",\"children\":[]}]")
+     "v1.0")
+    (a2ui--surface-set-components
+     tabs10
+     (a2ui-json-parse
+      "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"one\"},{\"id\":\"t2\",\"component\":\"Text\",\"text\":\"two\"}]")
+     "v1.0")
+    (a2ui--surface-set-components
+     tabs08
+     (a2ui-json-parse
+      "[{\"id\":\"root\",\"component\":{\"Tabs\":{\"tabItems\":[{\"title\":\"One\",\"child\":\"t1\"}]}}},{\"id\":\"t1\",\"component\":{\"Text\":{\"text\":\"one\"}}}]")
+     "v0.8")
+    (let ((card-parents (a2ui--surface-parents card))
+          (tabs10-parents (a2ui--surface-parents tabs10))
+          (tabs08-parents (a2ui--surface-parents tabs08)))
+      (should (equal (gethash "inner" card-parents) "root"))
+      (should-not (gethash "root" card-parents))
+      (should (equal (gethash "t1" tabs10-parents) "root"))
+      (should (equal (gethash "t2" tabs10-parents) "root"))
+      (should-not (gethash "root" tabs10-parents))
+      (should (equal (gethash "t1" tabs08-parents) "root"))
+      (should-not (gethash "root" tabs08-parents)))))
+
+(ert-deftest a2ui-widget-state-isolated-per-buffer ()
+  ;; Widget state is keyed by the rendering buffer, so two connections
+  ;; whose surfaces are both named "s" must not share it.
+  (let* ((conn-a (a2ui-test--conn))
+         (conn-b (a2ui-test--conn))
+         (buffer-a (a2ui--buffer-create conn-a))
+         (buffer-b (a2ui--buffer-create conn-b))
+         (surface-a (a2ui--surface-ensure conn-a "s" "v1.0"))
+         (surface-b (a2ui--surface-ensure conn-b "s" "v1.0")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer-a
+            (a2ui--set-state surface-a "tabs" "active" 1))
+          (with-current-buffer buffer-b
+            (should (= (a2ui--state surface-b "tabs" "active" 0) 0)))
+          (with-current-buffer buffer-a
+            (should (= (a2ui--state surface-a "tabs" "active" 0) 1))))
+      (kill-buffer buffer-a)
+      (kill-buffer buffer-b)
+      ;; Writing after the buffers die prunes their entries.
+      (a2ui--widget-state-prune)
+      (let ((left 0))
+        (maphash (lambda (key _value)
+                   (when (memq (car key) (list buffer-a buffer-b))
+                     (setq left (1+ left))))
+                 a2ui--widget-state)
+        (should (= left 0))))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

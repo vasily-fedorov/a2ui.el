@@ -386,9 +386,30 @@ nodes bound to the changed paths are patched instead."
 ;;;; Parents, dirty roots and patching
 
 (defconst a2ui--parent-props
-  '("children" "child" "tabItems" "trigger" "content"
+  '("children" "child" "tabs" "tabItems" "trigger" "content"
     "entryPointChild" "contentChild")
   "Properties that can carry child component references.")
+
+(defun a2ui--child-refs (node prop)
+  "Return the child ids NODE references under PROP.
+Covers a single id (`child', `trigger', `content', ...), a children
+list, and a tabs/tabItems array of {title, child} objects."
+  (let* ((raw (a2ui--node-prop node prop))
+         (value (a2ui--unwrap-raw raw))
+         (single (and (consp raw)
+                      (eq (car raw) :lit)
+                      (stringp (cadr raw))
+                      (cadr raw))))
+    (append (when single (list single))
+            (when (stringp value) (list value))
+            (a2ui--child-ids node prop)
+            (when (vectorp value)
+              (delq nil
+                    (mapcar (lambda (item)
+                              (let ((child (and (a2ui--jobject-p item)
+                                                (a2ui--jget item "child"))))
+                                (and (stringp child) child)))
+                            (append value nil)))))))
 
 (defun a2ui--surface-parents (surface)
   "Return a hash mapping child component id to parent id for SURFACE."
@@ -397,11 +418,7 @@ nodes bound to the changed paths are patched instead."
     (maphash
      (lambda (id node)
        (dolist (prop a2ui--parent-props)
-         (let ((single (a2ui--unwrap-raw (a2ui--node-prop node prop))))
-           (when (and (stringp single) (gethash single components))
-             (unless (gethash single parents)
-               (puthash single id parents))))
-         (dolist (child (a2ui--child-ids node prop))
+         (dolist (child (a2ui--child-refs node prop))
            (when (and (stringp child) (gethash child components))
              (unless (gethash child parents)
                (puthash child id parents))))

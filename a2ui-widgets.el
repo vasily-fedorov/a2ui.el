@@ -11,8 +11,9 @@
 ;;; Commentary:
 
 ;; The standard A2UI catalog on top of `widget.el' and text
-;; properties, plus the `a2ui-extensions' catalog with components the
-;; protocol does not define (Badge, Progress, CodeBlock).
+;; properties.  The `a2ui-extensions' catalog (Badge, Progress,
+;; CodeBlock) is not here: those components arrive with the display
+;; catalog.
 
 ;;; Code:
 
@@ -31,15 +32,32 @@
 
 (defvar a2ui--widget-state (make-hash-table :test #'equal)
   "Widget-local UI state, such as the active tab.
-Keyed by (SURFACE-ID NODE-ID KEY).")
+Keyed by (BUFFER SURFACE-ID NODE-ID KEY).")
+
+(defun a2ui--state-key (surface id key)
+  "Return the widget-state key for SURFACE, ID and KEY.
+The buffer scopes the key so two connections reusing a surface id
+cannot share widget state."
+  (list (current-buffer) (a2ui--surface-id surface) id key))
+
+(defun a2ui--widget-state-prune ()
+  "Drop widget state that belongs to dead buffers."
+  (let (dead)
+    (maphash (lambda (key _value)
+               (unless (buffer-live-p (car key))
+                 (push key dead)))
+             a2ui--widget-state)
+    (dolist (key dead)
+      (remhash key a2ui--widget-state))))
 
 (defun a2ui--state (surface id key default)
   "Return the UI state KEY of component ID in SURFACE, or DEFAULT."
-  (gethash (list (a2ui--surface-id surface) id key) a2ui--widget-state default))
+  (gethash (a2ui--state-key surface id key) a2ui--widget-state default))
 
 (defun a2ui--set-state (surface id key value)
   "Store VALUE as the UI state KEY of component ID in SURFACE."
-  (puthash (list (a2ui--surface-id surface) id key) value a2ui--widget-state))
+  (a2ui--widget-state-prune)
+  (puthash (a2ui--state-key surface id key) value a2ui--widget-state))
 
 (defun a2ui--value (node key &optional context surface)
   "Resolve property KEY of NODE in CONTEXT against SURFACE."
@@ -47,7 +65,7 @@ Keyed by (SURFACE-ID NODE-ID KEY).")
                       (or surface a2ui--current-surface)))
 
 (defun a2ui--string (node key &optional context surface)
-  "Resolve property KEY of NODE to a string."
+  "Resolve property KEY of NODE to a string, or nil when it is absent."
   (let ((value (a2ui--value node key context surface)))
     (cond ((null value) nil)
           ((stringp value) value)
@@ -137,11 +155,17 @@ with their own iterator path so relative bindings resolve."
    (let* ((id (a2ui--node-id node))
           (raw (a2ui--unwrap-raw (a2ui--node-prop node "tabs")))
           (items (if (vectorp raw) (append raw nil) nil))
-          (active (a2ui--state surface id "active" 0)))
+          (stored (a2ui--state surface id "active" 0))
+          (active (if (and items (integerp stored) (>= stored 0)
+                           (< stored (length items)))
+                      stored
+                    0)))
+     ;; `push-button' draws its own brackets, so the active tab is
+     ;; marked with a bullet instead of wrapping the button in more.
      (dotimes (index (length items))
        (let ((item (nth index items))
              (position index))
-         (a2ui--insert-chrome (if (= position active) "[" " "))
+         (a2ui--insert-chrome (if (= position active) "• " "  "))
          (widget-create 'push-button
                         :tag (or (a2ui--jget item "title")
                                  (format "Tab %d" (1+ position)))
@@ -149,15 +173,13 @@ with their own iterator path so relative bindings resolve."
                         :action (lambda (&rest _)
                                   (a2ui--set-state surface id "active" position)
                                   (a2ui--redraw-surface surface)))
-         (a2ui--insert-chrome (if (= position active) "]" " ")))))
-   (a2ui--newline-indent)
-   (let* ((raw (a2ui--unwrap-raw (a2ui--node-prop node "tabs")))
-          (items (if (vectorp raw) (append raw nil) nil))
-          (active (a2ui--state surface (a2ui--node-id node) "active" 0))
-          (item (nth active items))
-          (child (and item (a2ui--jget item "child"))))
-     (when (and child (stringp child))
-       (a2ui--render-node a2ui--current-connection surface child context)))))
+         (a2ui--insert-chrome " ")))
+     (a2ui--newline-indent)
+     (let* ((item (nth active items))
+            (child (and item (a2ui--jget item "child"))))
+       (when (and child (stringp child))
+         (a2ui--render-node a2ui--current-connection surface child context)))
+     nil)))
 
 (a2ui-register-component
  "Modal"
@@ -182,7 +204,8 @@ with their own iterator path so relative bindings resolve."
          (when content
            (a2ui--newline-indent)
            (a2ui--render-node a2ui--current-connection surface content
-                              context)))))))
+                              context))))
+     nil)))
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here
