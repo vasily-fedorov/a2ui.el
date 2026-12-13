@@ -3074,4 +3074,74 @@ The process buffers are named \" *a2ui-a2a-out*\" and
     (should-not (seq-some (lambda (arg) (string-prefix-p "MCP-Protocol-Version:" arg))
                           args))))
 
+(ert-deftest a2ui-render-file-reports-unusable-input ()
+  ;; A file that yields no envelope must say so, not open an empty
+  ;; buffer that looks like a stream which carried nothing.
+  (let ((file (make-temp-file "a2ui_garbage" nil ".json")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "{ this is not json "))
+          (let ((error-data (should-error (a2ui-render-file file)
+                                          :type 'user-error)))
+            (should (equal (car error-data) 'user-error))
+            (should (string-match-p "no A2UI messages"
+                                    (cadr error-data)))
+            (should (string-match-p (regexp-quote file)
+                                    (cadr error-data)))))
+      (delete-file file))))
+
+(ert-deftest a2ui-render-file-still-renders-official-wrapper ()
+  ;; Pins the wrapper path: the unusable-input fix must not turn the
+  ;; 129 official examples into an error.
+  (let ((file (make-temp-file "a2ui_wrapper" nil ".json"))
+        (buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert
+             (concat
+              "{\"name\":\"x\",\"description\":\"y\",\"messages\":["
+              "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\","
+              "\"components\":[{\"id\":\"root\",\"component\":\"Text\","
+              "\"text\":\"wrapped\"}]}}]}")))
+          (let ((connection (a2ui-render-file file)))
+            (setq buffer (a2ui--connection-buffer connection))
+            (should (gethash "s" (a2ui--connection-surfaces connection)))
+            (with-current-buffer buffer
+              (should (string-match-p "wrapped" (buffer-string))))))
+      (delete-file file)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-render-file-simulate-array-matches-plain ()
+  ;; SIMULATE must exercise the streaming parser without changing what
+  ;; a JSON array renders to.
+  (let ((file (make-temp-file "a2ui_array" nil ".json"))
+        (plain-buffer nil)
+        (simulated-buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert
+             (concat
+              "[{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}},"
+              "{\"updateComponents\":{\"surfaceId\":\"s\","
+              "\"components\":[{\"id\":\"root\",\"component\":\"Text\","
+              "\"text\":\"streamed\"}]}}]")))
+          (let* ((plain (a2ui-render-file file))
+                 (simulated (a2ui-render-file file t)))
+            (setq plain-buffer (a2ui--connection-buffer plain)
+                  simulated-buffer (a2ui--connection-buffer simulated))
+            (should (equal (a2ui--connection-surface-order simulated)
+                           (a2ui--connection-surface-order plain)))
+            (should (equal (with-current-buffer simulated-buffer
+                             (buffer-string))
+                           (with-current-buffer plain-buffer
+                             (buffer-string))))
+            (with-current-buffer simulated-buffer
+              (should (string-match-p "streamed" (buffer-string))))))
+      (delete-file file)
+      (when (buffer-live-p plain-buffer) (kill-buffer plain-buffer))
+      (when (buffer-live-p simulated-buffer) (kill-buffer simulated-buffer)))))
+
 (provide 'a2ui-test)

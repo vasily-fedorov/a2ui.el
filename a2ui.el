@@ -31,19 +31,55 @@
 
 ;;;; File transport
 
-(defun a2ui--feed-file-content (connection content &optional simulate)
+(defun a2ui--feed-envelopes (connection envelopes)
+  "Apply ENVELOPES, in order, to CONNECTION as a replayed stream.
+A replayed stream has no wire, so the envelopes themselves are the
+protocol log this connection can show."
+  (dolist (envelope envelopes)
+    (push (list (float-time) 'received (a2ui-json-serialize envelope))
+          (a2ui--connection-log connection))
+    (a2ui-apply-result
+     connection
+     (a2ui-handle-message connection envelope
+                          (a2ui--connection-version connection)))))
+
+(defun a2ui--feed-file-content (connection content &optional simulate source)
   "Feed the A2UI stream CONTENT into CONNECTION.
 CONTENT is a JSON array of envelopes, newline-delimited JSON, or the
 official example wrapper - a JSON object whose `messages' array holds
-the envelopes and whose `name' and `description' are metadata.  With
-SIMULATE non-nil the content is fed one character at a time through
-the incremental parsers, which is how the parsers get exercised
-against byte-level streaming."
+the envelopes and whose `name' and `description' are metadata.
+JSONL is always fed incrementally, one character at a time.  A JSON
+array is parsed whole unless SIMULATE is non-nil, in which case each
+element is serialized and fed character by character through the
+JSONL parser, so the streaming path gets the same exercise it gets
+for JSONL.  SOURCE names the input in the error message.
+When the content yields no envelope at all, log a TRANSPORT_ERROR and
+signal a `user-error': a broken file must not look like a stream that
+carried no messages."
   (let ((trimmed (string-trim content))
-        (envelopes nil))
+        (envelopes nil)
+        (source (or source "content")))
     (cond
      ((string-prefix-p "[" trimmed)
-      (setq envelopes (append (a2ui-json-parse trimmed) nil)))
+      ;; A malformed array yields no envelopes rather than a raw JSON
+      ;; error, so every unusable input fails the same named way.
+      (let ((parsed (condition-case nil
+                        (append (a2ui-json-parse trimmed) nil)
+                      (error nil))))
+        (setq parsed (seq-filter #'a2ui--jobject-p parsed))
+        (if simulate
+            ;; Serialize each element rather than slicing the array
+            ;; text: the JSONL parser needs whole lines, and an element
+            ;; may itself span any number of source bytes.
+            (let ((state (a2ui--make-jsonl))
+                  (text (concat (mapconcat #'a2ui-json-serialize parsed "\n")
+                                "\n")))
+              (dotimes (index (length text))
+                (setq envelopes
+                      (append envelopes
+                              (a2ui-jsonl-feed
+                               state (substring text index (1+ index)))))))
+          (setq envelopes parsed))))
      (simulate
       (let ((state (a2ui--make-jsonl)))
         (dotimes (index (length content))
@@ -68,24 +104,24 @@ against byte-level streaming."
                (a2ui--jobject-p (car envelopes))
                (vectorp (a2ui--jget (car envelopes) "messages")))
       (setq envelopes (append (a2ui--jget (car envelopes) "messages") nil)))
-    (dolist (envelope envelopes)
-      ;; A replayed stream has no wire, so the envelopes themselves are
-      ;; the protocol log this connection can show.
-      (push (list (float-time) 'received (a2ui-json-serialize envelope))
-            (a2ui--connection-log connection))
-      (a2ui-apply-result
-       connection
-       (a2ui-handle-message connection envelope
-                            (a2ui--connection-version connection)))))
-  (a2ui--flush connection))
+    (if (null envelopes)
+        (let ((message (format "a2ui: no A2UI messages in %s" source)))
+          (a2ui--report-error connection "TRANSPORT_ERROR" message source)
+          (user-error "%s" message))
+      (a2ui--feed-envelopes connection envelopes)
+      (a2ui--flush connection))))
 
 ;;;###autoload
 (defun a2ui-render-file (file &optional simulate)
   "Render the A2UI stream in FILE in a new buffer.
 FILE may hold a JSON array of envelopes, newline-delimited JSON, or
 the official example wrapper - a JSON object with `name',
-`description' and a `messages' array of envelopes.  With SIMULATE
-non-nil the content is fed one character at a time."
+`description' and a `messages' array of envelopes.  JSONL is always
+fed incrementally, one character at a time; a JSON array is parsed
+whole unless SIMULATE is non-nil, in which case its elements go
+through the same character-by-character parser.  Content that yields
+no envelope at all signals a `user-error' and logs a TRANSPORT_ERROR
+instead of leaving an empty buffer."
   (interactive "fA2UI stream file: \nP")
   (let* ((name (file-name-base file))
          (connection (a2ui--make-connection
@@ -94,9 +130,16 @@ non-nil the content is fed one character at a time."
     (setf (a2ui--connection-send connection)
           (lambda (&rest _) (user-error "This surface is read-only")))
     (a2ui--buffer-create connection)
-    (with-temp-buffer
-      (insert-file-contents file)
-      (a2ui--feed-file-content connection (buffer-string) simulate))
+    ;; An unusable file must not leave the empty buffer behind for the
+    ;; user to mistake for a stream that carried no messages.
+    (condition-case err
+        (with-temp-buffer
+          (insert-file-contents file)
+          (a2ui--feed-file-content connection (buffer-string) simulate file))
+      (error
+       (when (buffer-live-p (a2ui--connection-buffer connection))
+         (kill-buffer (a2ui--connection-buffer connection)))
+       (signal (car err) (cdr err))))
     (unless noninteractive
       (pop-to-buffer (a2ui--connection-buffer connection)))
     connection))
