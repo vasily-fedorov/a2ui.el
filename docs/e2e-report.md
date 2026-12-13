@@ -12,6 +12,7 @@ the row says SKIP and quotes the failure.
 | 2. ADK restaurant agent | `samples/agent/adk/restaurant_finder` on :10002 | `env -u GEMINI_API_KEY timeout 60 uv run python __main__.py --port 10002` | **SKIP** | exits 1 before binding a port: `ERROR:__main__:Error: GEMINI_API_KEY environment variable not set and GOOGLE_GENAI_USE_VERTEXAI is not TRUE.` |
 | 3. MCP server | `samples/community/mcp/a2ui-over-mcp-recipe` | `a2ui-connect-mcp` over stdio | **PASS** | `mcp<2` required; form and card both render |
 | 4. Scripted E2E agent | `e2e/agents/python` on :10010 | `./test/e2e/run-a2a-stand.sh` | **PASS** | no API key needed; `root=nil` is correct for v1.0 |
+| 5. MCP over Streamable HTTP | `test/e2e/mcp-http-stand.py` on :8770 | `a2ui-mcp-connect "http://localhost:8770/mcp"` | **PASS** | session id issued and reused; two calls on one session |
 
 ## Stand 1 — official example corpus
 
@@ -382,6 +383,92 @@ EXIT=0
 
 It renders as well: with `buffer-string` printed instead, the same stream
 gave `v0.8 render: ── [v08] ── v0.8 dialect` (an earlier, longer probe).
+
+## Stand 5 - MCP over Streamable HTTP
+
+Procedure and its traps: `test/e2e/mcp-http-stand.md`.  Stand 3 could only
+reach the recipe sample over stdio: its `--transport` choice has no HTTP
+stream value, so the client's Streamable HTTP path had never run against a
+real server.  `test/e2e/mcp-http-stand.py` mounts the same two recipe tools
+on the MCP SDK's `StreamableHTTPSessionManager` (mcp 1.30.0), which issues a
+session id at `initialize` and requires it back afterwards - the exchange
+the client's session-id work exists for.  No `.el` file was changed to make
+it pass.
+
+The whole run is one script (`/tmp/stand5-run.sh`); its output follows
+verbatim.
+
+```
+$ sh /tmp/stand5-run.sh
+$ curl -s -o /dev/null -w '%{http_code}' http://localhost:8770/mcp
+406
+
+$ cat /tmp/mcphttp.out
+MCP Streamable HTTP stand listening at http://127.0.0.1:8770/mcp
+
+$ curl initialize  (headers of interest)
+HTTP/1.1 200 OK
+mcp-session-id (grouped in fours):
+2289 294d ca21 4e70 9ee2 a917 4018 5f48
+
+$ POST notifications/initialized with no Mcp-Session-Id
+{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Bad Request: Missing session ID"}}
+status=400
+
+$ POST with Mcp-Session-Id, unsupported MCP-Protocol-Version
+{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Bad Request: Unsupported protocol version: 1999-01-01. Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"}}
+status=400
+
+$ POST with Mcp-Session-Id and MCP-Protocol-Version: 2025-06-18
+status=202
+
+$ emacs --batch -Q -L . -l /tmp/stand5-probe.el
+session-id=148d 30e2 ab11 46b3 bdb0 82be c7de b8ff length=32
+protocol="2025-06-18" tools=1 state=ready
+wait-1=17
+call-1 surfaces=("recipe-form") bytes=278
+wait-2=296
+call-2 surfaces=("recipe-form" "recipe-card") bytes=551
+render=── [recipe-form] ── ╭────────────────────────────────────────────────────────────────────────────╮ │ Customize Your Recipe Cooking style: Grilled Protein Type: Chicken [Get Recipe] ╰────────────────────────────────────────────────────────────────────────────╯ ── [recipe-card] ── ╭────────────────────────────────────────────────────────────────────────────╮ │ Zesty Herb Grilled Chicken Breast 4.8 (2,458 reviews) 10 min prep 12 min cook ╰────────────────────────────────────────────────────────────────────────────╯
+session-id-after-two-calls=148d 30e2 ab11 46b3 bdb0 82be c7de b8ff
+log-before-kill bytes=0
+wait-after-kill=(:code "TRANSPORT_ERROR" :message "curl exited with 7" :source transport)
+after-kill last-error="TRANSPORT_ERROR" state=ready
+log-entries=((error "TRANSPORT_ERROR"))
+EXIT=0
+
+$ pgrep -f 'mcp-http-stand[.]py' | wc -l
+0
+$ curl -s -o /dev/null -w '%{http_code}' http://localhost:8770/mcp
+000
+```
+
+`406` on a headerless `GET` is the live endpoint refusing it; the `000`
+after the kill is the closed port, which is what tells the two apart.
+
+What the client shows, measured: the endpoint answered `initialize` with a
+session id (32 hex characters) and the negotiated protocol version
+`2025-06-18`; the client carried both back, so the *second* tool call on the
+same connection succeeded and created a second surface.
+`call-1 surfaces=("recipe-form")`, `call-2 surfaces=("recipe-form"
+"recipe-card")` with 551 rendered bytes, both surfaces with real text rather
+than only a header, and the session id unchanged across the two calls.
+
+The raw `curl` receipts above show the session rules independently of our
+client: a POST without `Mcp-Session-Id` is `400 Bad Request: Missing session
+ID`, an unsupported `MCP-Protocol-Version` is `400 Bad Request: Unsupported
+protocol version`, and the negotiated pair is accepted with `202`.
+
+The negative check is inside the same run: the probe stops the stand and
+issues one more tool call, which sets `last-error` to `TRANSPORT_ERROR`
+(`curl exited with 7`) after the bounded wait instead of hanging.  The log
+was empty (0 bytes) before the kill and holds exactly one `error` entry
+after it.
+
+Two limits, stated rather than glossed: this stand is our own script, not
+the upstream sample, because that sample has no Streamable HTTP transport;
+and the `render=` line is a single long line in the raw output, kept that
+way here rather than rewrapped.
 
 ## Where the spec and upstream disagree
 
