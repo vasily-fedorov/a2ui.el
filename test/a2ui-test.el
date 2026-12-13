@@ -3258,4 +3258,69 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                      (buffer-live-p one))
             (kill-buffer one)))))))
 
+(ert-deftest a2ui-a2a-activity-snapshot-yields-envelopes ()
+  "An AG-UI activity snapshot of type a2ui-surface yields its envelopes.
+The measured demo sends no CUSTOM event at all: the createSurface that
+draws the form arrives only inside `content.a2ui_operations'."
+  (let* ((conn (a2ui-test--conn))
+         (event
+          (list :event "message"
+                :data (concat
+                       "{\"type\":\"ACTIVITY_SNAPSHOT\","
+                       "\"messageId\":\"a2ui-surface-field_form\","
+                       "\"activityType\":\"a2ui-surface\",\"content\":"
+                       "{\"a2ui_operations\":["
+                       "{\"version\":\"1.0\",\"createSurface\":"
+                       "{\"surfaceId\":\"field_form\",\"catalogId\":\"c\","
+                       "\"components\":[],\"dataModel\":{}}},"
+                       "{\"version\":\"1.0\",\"deleteSurface\":"
+                       "{\"surfaceId\":\"other\"}}]},"
+                       "\"replace\":true}")))
+         (envelopes (a2ui-a2a-event-envelopes conn event)))
+    (should (= (length envelopes) 2))
+    (should (equal (a2ui--jget (a2ui--jget (nth 0 envelopes) "createSurface")
+                               "surfaceId")
+                   "field_form"))
+    (should-not (a2ui--jhas (nth 0 envelopes) "a2ui_operations"))
+    (should (equal (a2ui--jget (a2ui--jget (nth 1 envelopes) "deleteSurface")
+                               "surfaceId")
+                   "other"))))
+
+(ert-deftest a2ui-a2a-activity-snapshot-ignores-foreign-types ()
+  "An activity snapshot of another type yields nothing and logs nothing.
+Agents emit their own activities on this stream; treating them as a
+protocol error would flood the log and the *Messages* buffer."
+  (let* ((conn (a2ui-test--conn))
+         (event
+          (list :data (concat
+                       "{\"type\":\"ACTIVITY_SNAPSHOT\",\"messageId\":\"p1\","
+                       "\"activityType\":\"PLAN\",\"content\":"
+                       "{\"steps\":[{\"id\":\"s1\",\"status\":\"pending\"}]}}"))))
+    (should-not (a2ui-a2a-event-envelopes conn event))
+    (should-not (a2ui--connection-log conn))))
+
+(ert-deftest a2ui-a2a-activity-snapshot-replace-false-is-once ()
+  "A non-replacing snapshot applies once; a replacing one always applies.
+JSON false parses to `a2ui--false', so a nil test would never fire."
+  (let* ((conn (a2ui-test--conn))
+         (snapshot (lambda (replace)
+                     (list :data (concat
+                                  "{\"type\":\"ACTIVITY_SNAPSHOT\","
+                                  "\"messageId\":\"a2ui-surface-field_form\","
+                                  "\"activityType\":\"a2ui-surface\","
+                                  "\"content\":{\"a2ui_operations\":["
+                                  "{\"version\":\"1.0\",\"deleteSurface\":"
+                                  "{\"surfaceId\":\"field_form\"}}]},"
+                                  "\"replace\":" replace "}")))))
+    (should (= (length (a2ui-a2a-event-envelopes
+                        conn (funcall snapshot "false")))
+               1))
+    (should-not (a2ui-a2a-event-envelopes conn (funcall snapshot "false")))
+    (should (= (length (a2ui-a2a-event-envelopes
+                        conn (funcall snapshot "true")))
+               1))
+    (should (= (length (a2ui-a2a-event-envelopes
+                        conn (funcall snapshot "true")))
+               1))))
+
 (provide 'a2ui-test)

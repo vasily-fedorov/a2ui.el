@@ -39,6 +39,9 @@
 (defconst a2ui-a2a-agui-names '("a2ui" "a2ui.message" "a2ui.surface")
   "AG-UI CUSTOM event names that carry A2UI envelopes.")
 
+(defconst a2ui-a2a-agui-surface-activity "a2ui-surface"
+  "AG-UI activity type whose snapshots carry A2UI envelopes.")
+
 (defcustom a2ui-authorization-header nil
   "Fallback value of the `Authorization' header sent to A2A and AG-UI servers.
 Set it to a string such as \"Bearer <token>\".  It is consulted only
@@ -399,6 +402,29 @@ does not cost the reply."
           (plist-put (a2ui--connection-options connection)
                      :text-buffer state))))
 
+(defun a2ui--a2a-activity-applied-p (connection payload)
+  "Return non-nil when the activity snapshot PAYLOAD must be applied.
+AG-UI defaults `replace' to true; when PAYLOAD carries `replace' false
+and its `messageId' was already applied on CONNECTION, the snapshot is
+ignored.  The ids live in the connection options, next to the envelope
+deduplication table, and survive a turn because the snapshot describes
+the thread's activity, not one run."
+  (let* ((id (a2ui--jget payload "messageId"))
+         (replace (a2ui--jget payload "replace"))
+         (activities (plist-get (a2ui--connection-options connection)
+                                :activities)))
+    (unless (hash-table-p activities)
+      (setq activities (make-hash-table :test #'equal))
+      (setf (a2ui--connection-options connection)
+            (plist-put (a2ui--connection-options connection)
+                       :activities activities)))
+    ;; JSON false parses to `a2ui--false', not nil, so `eq' must be used.
+    (if (and (eq replace a2ui--false) (gethash id activities))
+        nil
+      (when (stringp id)
+        (puthash id t activities))
+      t)))
+
 (defun a2ui-a2a-event-envelopes (connection event)
   "Return the A2UI envelopes carried by one SSE EVENT.
 The envelopes are those of CONNECTION."
@@ -439,6 +465,25 @@ The envelopes are those of CONNECTION."
          ((vectorp value) (append value nil))
          ((a2ui--jobject-p value) (list value))
          (t nil))))
+     ;; AG-UI delivers the measured demo's surfaces as activity
+     ;; snapshots, not as CUSTOM events: the envelopes live in
+     ;; `content.a2ui_operations'.  A foreign activity type is normal
+     ;; traffic and is ignored without a diagnostic.
+     ((equal (a2ui--jget payload "type") "ACTIVITY_SNAPSHOT")
+      (cond
+       ((not (equal (a2ui--jget payload "activityType")
+                    a2ui-a2a-agui-surface-activity))
+        nil)
+       ((not (a2ui--a2a-activity-applied-p connection payload))
+        nil)
+       (t
+        (let ((operations (a2ui--jget (a2ui--jget payload "content")
+                                      "a2ui_operations")))
+          (when (vectorp operations)
+            (seq-filter #'a2ui--jobject-p (append operations nil)))))))
+     ;; ACTIVITY_DELTA is out of scope: the demo does not use it.
+     ((equal (a2ui--jget payload "type") "ACTIVITY_DELTA")
+      nil)
      ;; AG-UI run lifecycle.  The thread id must be captured or the next
      ;; turn starts a fresh conversation; a failed run must be reported
      ;; or the user sees an empty surface and no reason for it.
