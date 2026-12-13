@@ -286,40 +286,118 @@ form is the only reliable key."
           (cons "method" "message/send")
           (cons "params" (list (cons "message" message))))))
 
+(defun a2ui--a2a-buffer-text (buffer)
+  "Return the text of BUFFER, or an empty string when it is gone."
+  (if (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (buffer-substring-no-properties (point-min) (point-max)))
+    ""))
+
+(defun a2ui--a2a-finish (connection process body-file stdout stderr)
+  "Finish the transfer of PROCESS on CONNECTION.
+BODY-FILE is deleted and both process buffers are killed whatever the
+outcome; STDOUT carries the parsed stream and STDERR the diagnostics.
+Emacs reports a failed transfer as `exited abnormally with code N',
+which never matched `finished', so the old sentinel left the
+connection `busy' forever and leaked a buffer per request."
+  (unwind-protect
+      (let ((status (process-exit-status process))
+            (note (string-trim (a2ui--a2a-buffer-text stderr))))
+        (when (> (length note) 0)
+          (push (list (float-time) 'stderr note)
+                (a2ui--connection-log connection)))
+        (if (a2ui--curl-succeeded-p status)
+            (progn
+              ;; R28: curl can exit before the final blank line of the
+              ;; last SSE event arrives, which would silently drop it.
+              ;; Complete whatever the parser still holds, then flush.
+              (let ((state (a2ui--connection-sse connection)))
+                (when state
+                  (dolist (event (a2ui-sse-finish state))
+                    (a2ui-a2a-handle-event connection event))))
+              ;; I2: curl exits 0 on a 4xx/5xx, and a non-SSE body
+              ;; produces no event at all, so the failure used to be
+              ;; silent.  A JSON body is a legitimate single reply; any
+              ;; other body is the server's error text and is reported.
+              (let ((raw (string-trim
+                          (a2ui--a2a-buffer-text stdout))))
+                (when (and (> (length raw) 0)
+                           (not (a2ui--sse-body-p raw)))
+                  (let ((payload (condition-case nil
+                                     (a2ui-json-parse raw)
+                                   (error nil))))
+                    (if payload
+                        (a2ui-a2a-handle-event
+                         connection (list :event "message" :data raw))
+                      (a2ui--report-error
+                       connection "TRANSPORT_ERROR"
+                       (format "Unexpected non-SSE response: %s"
+                               (string-limit raw 200))
+                       'transport))))))
+          ;; An explicit `a2ui-disconnect' kills the process on
+          ;; purpose; that is not a transport failure.
+          (unless (eq (a2ui--connection-state connection) 'closed)
+            (a2ui--report-error
+             connection "TRANSPORT_ERROR"
+             (cond
+              ((> (length note) 0) note)
+              ((numberp status) (format "curl exited with %d" status))
+              (t "curl was killed by a signal"))
+             'transport))))
+    (when (file-exists-p body-file) (delete-file body-file))
+    ;; Clear the handle before the buffers die, so a later
+    ;; `a2ui-disconnect' sees a dead transfer rather than a stale one.
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection) :process nil))
+    (dolist (buffer (list stdout stderr))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))
+    (unless (eq (a2ui--connection-state connection) 'closed)
+      (setf (a2ui--connection-state connection) 'ready))
+    (a2ui--flush connection)))
+
 (defun a2ui--a2a-start-process (connection body-file handler)
-  "Run curl for BODY-FILE on CONNECTION, feeding output to HANDLER."
+  "Run curl for BODY-FILE on CONNECTION, feeding output to HANDLER.
+Return the started process; it is also stored in the connection
+options so `a2ui-disconnect' and the sentinel can reach it."
   (let* ((stdout (generate-new-buffer " *a2ui-a2a-out*"))
          (stderr (generate-new-buffer " *a2ui-a2a-err*"))
-         (command (append (list "curl") (a2ui-a2a-curl-args connection body-file))))
+         (command (append (list "curl") (a2ui-a2a-curl-args connection body-file)))
+         ;; Emacs reports `exit' and then `closed' for one process, so
+         ;; the finish must run exactly once.
+         (done nil)
+         (process nil))
     (setf (a2ui--connection-state connection) 'busy)
-    (make-process
-     :name "a2ui-a2a"
-     :buffer stdout
-     :stderr stderr
-     :noquery t
-     :coding 'utf-8-unix
-     :command command
-     :filter (lambda (_process chunk) (funcall handler chunk))
-     :sentinel
-     (lambda (_process event)
-       (when (string-match-p "finished" event)
-         (when (buffer-live-p stderr)
-           (with-current-buffer stderr
-             (let ((text (string-trim (buffer-string))))
-               (when (> (length text) 0)
-                 (push (list (float-time) 'stderr text)
-                       (a2ui--connection-log connection))))))
-         (when (file-exists-p body-file) (delete-file body-file))
-         ;; R28: curl can exit before the final blank line of the last
-         ;; SSE event arrives, which would silently drop it.  Complete
-         ;; whatever the parser still holds before flushing.
-         (let ((state (a2ui--connection-sse connection)))
-           (when state
-             (dolist (event (a2ui-sse-finish state))
-               (a2ui-a2a-handle-event connection event))))
-         (unless (eq (a2ui--connection-state connection) 'closed)
-           (setf (a2ui--connection-state connection) 'ready))
-         (a2ui--flush connection))))))
+    (condition-case nil
+        (setq process
+              (make-process
+               :name "a2ui-a2a"
+               :buffer stdout
+               :stderr stderr
+               :noquery t
+               :coding 'utf-8-unix
+               :command command
+               :filter (lambda (_process chunk) (funcall handler chunk))
+               :sentinel
+               (lambda (process _event)
+                 (when (and (not done)
+                            (memq (process-status process)
+                                  '(exit signal closed)))
+                   (setq done t)
+                   (a2ui--a2a-finish connection process body-file
+                                     stdout stderr)))))
+      (file-missing
+       ;; A missing curl aborted after the body file was written, so
+       ;; clean up here instead of leaving the file and a raw error.
+       (a2ui--report-error connection "TRANSPORT_ERROR"
+                           "curl is not on PATH" 'transport)
+       (when (file-exists-p body-file) (delete-file body-file))
+       (dolist (buffer (list stdout stderr))
+         (when (buffer-live-p buffer) (kill-buffer buffer)))
+       (unless (eq (a2ui--connection-state connection) 'closed)
+         (setf (a2ui--connection-state connection) 'ready))))
+    (when process
+      (plist-put (a2ui--connection-options connection) :process process))
+    process))
 
 (defun a2ui-a2a-send-text (connection text)
   "Send a user TEXT message to the A2A server of CONNECTION."
@@ -349,7 +427,7 @@ form is the only reliable key."
 (defun a2ui-a2a-fetch-card (url)
   "Fetch and parse the agent card published at URL, or return nil."
   (let ((buffer (generate-new-buffer " *a2ui-card*")))
-    (unwind-protect
+  (unwind-protect
         (when (zerop (call-process "curl" nil buffer nil
                                    "-sS" "--max-time" "10"
                                    (a2ui-a2a-agent-card-url url)))

@@ -328,8 +328,10 @@ actions, not only from the flush path."
 ;;;; Applying protocol results
 
 (defun a2ui-apply-result (connection result)
-  "Queue RESULT for CONNECTION and schedule a flush."
-  (when result
+  "Queue RESULT for CONNECTION and schedule a flush.
+A closed connection is dropped here: a late result arriving after
+`a2ui-disconnect' must not mutate surface state."
+  (when (and result (a2ui--connection-live-p connection))
     (push result (a2ui--connection-pending connection))
     (cond
      (a2ui--render-synchronously

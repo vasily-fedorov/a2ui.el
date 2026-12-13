@@ -2354,5 +2354,350 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (setq-local a2ui--current-connection nil)
     (should-error (a2ui-show-log))))
 
+;;;; Transport robustness
+
+(ert-deftest a2ui-sse-body-p-detects-any-field ()
+  ;; C4: a legal SSE body can open with any field or a comment; only
+  ;; a body with no SSE field at all is not SSE.
+  (dolist (body '("data: {}\n\n"
+                  "event: message\ndata: {}\n\n"
+                  "id: 7\ndata: {}\n\n"
+                  "retry: 3000\ndata: {}\n\n"
+                  ": keep-alive\ndata: {}\n\n"
+                  "  data: {}\n\n"
+                  "\tdata: {}\n\n"))
+    (should (a2ui--sse-body-p body)))
+  (dolist (body '("{\"a\":1}" "[1,2]" "" "hello"))
+    (should-not (a2ui--sse-body-p body))))
+
+(ert-deftest a2ui-curl-succeeded-p-accepts-only-zero ()
+  (should (a2ui--curl-succeeded-p 0))
+  (dolist (status '(7 52 18 nil))
+    (should-not (a2ui--curl-succeeded-p status))))
+
+(ert-deftest a2ui-apply-result-drops-results-when-closed ()
+  ;; C3: a late envelope must not mutate a closed connection.
+  (let ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-state conn) 'closed)
+    ;; With queueing on, a live connection holds the result in
+    ;; `:pending' and schedules a flush; a closed one keeps neither.
+    (let ((a2ui--render-synchronously nil))
+      (a2ui-apply-result conn (list :redraw "s"))
+      (a2ui-apply-result conn (list :redraw "s")))
+    (should-not (a2ui--connection-pending conn))
+    (should-not (a2ui--connection-timer conn))
+    ;; And a live connection does queue, so the check above is not
+    ;; passing because queueing is simply broken everywhere.
+    (setf (a2ui--connection-state conn) 'ready)
+    (a2ui-apply-result conn (list :redraw "s"))
+    (should (= (length (a2ui--connection-pending conn)) 1))
+    (let ((timer (a2ui--connection-timer conn)))
+      (when timer (cancel-timer timer))
+      (setf (a2ui--connection-timer conn) nil)
+      (setf (a2ui--connection-pending conn) nil))))
+
+(ert-deftest a2ui-mcp-call-skips-ids-already-pending ()
+  ;; I4: a reset id counter must not overwrite a live callback.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (sent nil)
+         (seen nil))
+    (a2ui--mcp-set-option conn :next-id 0)
+    (a2ui--mcp-set-option conn :send (lambda (request) (push request sent)))
+    (let ((first (a2ui-mcp-call conn "tools/call" nil
+                                (lambda (_result) (setq seen 'first)))))
+      (should (= first 1))
+      ;; Simulate a reset counter: the next call must not collide.
+      (a2ui--mcp-set-option conn :next-id 0)
+      (let ((second (a2ui-mcp-call conn "tools/call" nil
+                                   (lambda (_result) (setq seen 'second)))))
+        (should (= second 2))
+        (should-not (= first second))
+        (let ((pending (plist-get (a2ui--connection-options conn) :pending)))
+          (should (gethash first pending))
+          (should (gethash second pending))
+          (a2ui-mcp-dispatch
+           conn (a2ui-json-parse "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"))
+          (should (eq seen 'second))
+          (a2ui-mcp-dispatch
+           conn (a2ui-json-parse "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"))
+          (should (eq seen 'first)))))))
+
+(defun a2ui-test--wrapper-file ()
+  "Write the official example wrapper shape to a temp file and return it."
+  (let ((file (make-temp-file "a2ui_wrapper" nil ".json")))
+    (with-temp-file file
+      (insert
+       (concat
+        "{\"name\":\"Wrap\",\"description\":\"wrapper\",\"messages\":["
+        "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"wrapped\","
+        "\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\"}},"
+        "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"wrapped\","
+        "\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"wrapped text\"}]}}"
+        "]}")))
+    file))
+
+(ert-deftest a2ui-render-file-wrapper-object ()
+  ;; M2: the official example shape nests the envelopes under `messages'.
+  (let* ((file (a2ui-test--wrapper-file))
+         (buffer nil))
+    (unwind-protect
+        (let ((connection (a2ui-render-file file)))
+          (setq buffer (a2ui--connection-buffer connection))
+          (should (gethash "wrapped" (a2ui--connection-surfaces connection)))
+          (should (equal (a2ui--connection-surface-order connection)
+                         '("wrapped")))
+          (with-current-buffer buffer
+            (should (string-match-p "wrapped text" (buffer-string)))))
+      (delete-file file)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-mcp-http-valid-p-accepts-id-first-sse ()
+  ;; C4: an `id:'-first SSE body is complete, not a truncated response.
+  (should (a2ui--mcp-http-valid-p
+           (concat "id: 7\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,"
+                   "\"result\":{\"ok\":true}}\n\n")))
+  (should (a2ui--mcp-http-valid-p
+           ": comment\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n"))
+  (should (a2ui--mcp-http-valid-p
+           "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}"))
+  (should-not (a2ui--mcp-http-valid-p
+               "id: 7\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"resu")))
+
+(ert-deftest a2ui-mcp-http-handle-parses-id-first-sse ()
+  ;; C4: handling must not discard an `id:'-first body either.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (seen nil)
+         (pending (plist-get (a2ui--connection-options conn) :pending)))
+    (puthash 7 (lambda (result) (setq seen result)) pending)
+    (a2ui--mcp-http-handle
+     conn
+     (concat "id: 7\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,"
+             "\"result\":{\"ok\":true}}\n\n"))
+    (should (equal (a2ui--jget seen "ok") t))))
+
+(defun a2ui-test--a2a-buffer-count ()
+  "Return the number of live A2A process buffers.
+The process buffers are named \" *a2ui-a2a-out*\" and
+\" *a2ui-a2a-err*\" with a leading space, so match the whole name."
+  (seq-count (lambda (buffer)
+               (string-match-p "a2ui-a2a-" (buffer-name buffer)))
+             (buffer-list)))
+
+(ert-deftest a2ui-a2a-failed-transfer-recovers ()
+  ;; C1: curl fails on a refused port; the connection must leave
+  ;; `busy', log a transport error and leak neither buffers nor files.
+  (let* ((conn (a2ui--make-connection
+                :name "a2a-fail" :kind 'a2a :version "v1.0" :state 'ready
+                :url "http://127.0.0.1:9"
+                :options (list :seen (make-hash-table :test #'equal))))
+         (before (a2ui-test--a2a-buffer-count))
+         (deadline (+ (float-time) 15))
+         (finished nil)
+         (sends 0))
+    (unwind-protect
+        (progn
+          (a2ui--buffer-create conn)
+          ;; Two sends: the measurement saw one leaked pair per request.
+          (dotimes (_ 2)
+            (setq sends (1+ sends))
+            (a2ui-a2a-send-text conn "hello")
+            (setq finished nil)
+            (while (and (not finished) (< (float-time) deadline))
+              (accept-process-output nil 0.05)
+              (setq finished (eq (a2ui--connection-state conn) 'ready)))
+            (unless finished
+              (ert-fail
+               (format "send %d timed out after 15s in state %S"
+                       sends (a2ui--connection-state conn)))))
+          (should (eq (a2ui--connection-state conn) 'ready))
+          (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                         "TRANSPORT_ERROR"))
+          (should (= (a2ui-test--a2a-buffer-count) before)))
+      (when-let ((process (plist-get (a2ui--connection-options conn)
+                                     :process)))
+        (when (process-live-p process) (delete-process process)))
+      (when (buffer-live-p (a2ui--connection-buffer conn))
+        (kill-buffer (a2ui--connection-buffer conn))))))
+
+(ert-deftest a2ui-mcp-send-http-missing-curl-reports ()
+  ;; I1: a missing curl raised `file-missing' after the body file was
+  ;; written; it must become a logged transport error with no leftovers.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push (plist-get plist :code) errors))))
+         (temp-files (a2ui-test--temp-count)))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (signal 'file-missing '("Searching for program" "curl")))))
+      (a2ui--mcp-send-http conn (a2ui-mcp-request 1 "ping" nil)))
+    (should (equal errors '("TRANSPORT_ERROR")))
+    (should (= (a2ui-test--temp-count) temp-files))
+    (should (eq (a2ui--connection-state conn) 'ready))))
+
+(ert-deftest a2ui-a2a-start-process-missing-curl-reports ()
+  ;; I1 on the A2A side: the same cleanup, driven through the split
+  ;; start function so the failure path is exercised without a network.
+  (let* ((conn (a2ui-test--conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push (plist-get plist :code) errors))))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (before (a2ui-test--a2a-buffer-count)))
+    (with-temp-file file (insert "{}"))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (signal 'file-missing '("Searching for program" "curl")))))
+      (should-not (a2ui--a2a-start-process conn file #'ignore)))
+    (should (equal errors '("TRANSPORT_ERROR")))
+    (should-not (file-exists-p file))
+    (should (= (a2ui-test--a2a-buffer-count) before))
+    (should (eq (a2ui--connection-state conn) 'ready))))
+
+(ert-deftest a2ui-a2a-finish-failure-reports-and-clears ()
+  ;; C1 at the unit level: a non-zero exit logs TRANSPORT_ERROR, kills
+  ;; both buffers, deletes the body file and returns the state to ready.
+  (let* ((before (a2ui-test--a2a-buffer-count))
+         (conn (a2ui-test--conn))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-a2a-out*"))
+         (stderr (generate-new-buffer " *a2ui-a2a-err*"))
+         (process (make-process :name "a2ui-a2a-probe" :command '("true")
+                                :noquery t)))
+    (with-temp-file file (insert "{}"))
+    (with-current-buffer stderr (insert "curl: (7) connect refused\n"))
+    (setf (a2ui--connection-state conn) 'busy)
+    (unwind-protect
+        (progn
+          (accept-process-output process 5)
+          ;; Force the failure status the sentinel would see.
+          (cl-letf (((symbol-function 'process-exit-status)
+                     (lambda (_process) 7)))
+            (a2ui--a2a-finish conn process file stdout stderr))
+          (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                         "TRANSPORT_ERROR"))
+          (should (string-match-p
+                   "connect refused"
+                   (plist-get (a2ui--connection-last-error conn) :message)))
+          (should-not (file-exists-p file))
+          (should-not (buffer-live-p stdout))
+          (should-not (buffer-live-p stderr))
+          (should (= (a2ui-test--a2a-buffer-count) before))
+          (should (eq (a2ui--connection-state conn) 'ready))
+          (should-not (plist-get (a2ui--connection-options conn) :process)))
+      (when (file-exists-p file) (delete-file file))
+      (dolist (buffer (list stdout stderr))
+        (when (buffer-live-p buffer) (kill-buffer buffer)))
+      (when (process-live-p process) (delete-process process)))))
+
+(ert-deftest a2ui-a2a-finish-kills-buffers-on-success ()
+  ;; The clean path must clean up the same way.
+  (let* ((before (a2ui-test--a2a-buffer-count))
+         (conn (a2ui-test--conn))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-a2a-out*"))
+         (stderr (generate-new-buffer " *a2ui-a2a-err*"))
+         (process (make-process :name "a2ui-a2a-probe" :command '("true")
+                                :noquery t)))
+    (with-temp-file file (insert "{}"))
+    (setf (a2ui--connection-state conn) 'busy)
+    (accept-process-output process 5)
+    (unwind-protect
+        (progn
+          (a2ui--a2a-finish conn process file stdout stderr)
+          (should-not (file-exists-p file))
+          (should-not (buffer-live-p stdout))
+          (should-not (buffer-live-p stderr))
+          (should (= (a2ui-test--a2a-buffer-count) before))
+          (should (eq (a2ui--connection-state conn) 'ready))
+          (should-not (a2ui--connection-last-error conn)))
+      (when (file-exists-p file) (delete-file file))
+      (dolist (buffer (list stdout stderr))
+        (when (buffer-live-p buffer) (kill-buffer buffer)))
+      (when (process-live-p process) (delete-process process)))))
+
+(defun a2ui-test--temp-count ()
+  "Return the number of `a2ui_' temp files currently on disk."
+  (length (file-expand-wildcards
+           (expand-file-name "a2ui_*" temporary-file-directory))))
+
+(ert-deftest a2ui-mcp-stdio-sentinel-closes-on-death ()
+  ;; I3: a dead server must close the connection and report it, instead
+  ;; of staying `ready' with an orphaned callback.
+  (let* ((conn (a2ui-test--mcp-conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push (plist-get plist :code) errors)))))
+    (puthash 1 (lambda (&rest _) nil)
+             (plist-get (a2ui--connection-options conn) :pending))
+    (let* ((process (a2ui--mcp-start-stdio conn '("true")))
+           (deadline (+ (float-time) 5)))
+      (unwind-protect
+          (progn
+            (while (and (not (eq (a2ui--connection-state conn) 'closed))
+                        (< (float-time) deadline))
+              (accept-process-output process 0.05)
+              (accept-process-output nil 0.02))
+            (should (eq (a2ui--connection-state conn) 'closed))
+            (should (equal errors '("TRANSPORT_ERROR")))
+            (should (= (hash-table-count
+                        (plist-get (a2ui--connection-options conn) :pending))
+                       0)))
+        (when (process-live-p process) (delete-process process))))))
+
+(ert-deftest a2ui-a2a-finish-reports-json-error-body ()
+  ;; I2: curl exits 0 on a 500 and the JSON error body is not SSE, so
+  ;; nothing used to be reported.  It is a reply and must be handled.
+  (let* ((before (a2ui-test--a2a-buffer-count))
+         (conn (a2ui-test--conn))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-a2a-out*"))
+         (stderr (generate-new-buffer " *a2ui-a2a-err*"))
+         (process (make-process :name "a2ui-a2a-probe" :command '("true")
+                                :noquery t))
+         (errors nil))
+    (with-temp-file file (insert "{}"))
+    (with-current-buffer stdout
+      (insert "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"error\":{\"code\":-32600,\"message\":\"nope\"}}"))
+    (setf (a2ui--connection-state conn) 'busy)
+    (accept-process-output process 5)
+    (unwind-protect
+        (let ((a2ui-on-error-functions
+               (list (lambda (_connection plist)
+                       (push (plist-get plist :code) errors)))))
+          (a2ui--a2a-finish conn process file stdout stderr)
+          (should (equal errors '("RPC_ERROR")))
+          (should (eq (a2ui--connection-state conn) 'ready))
+          (should (= (a2ui-test--a2a-buffer-count) before)))
+      (when (file-exists-p file) (delete-file file))
+      (dolist (buffer (list stdout stderr))
+        (when (buffer-live-p buffer) (kill-buffer buffer)))
+      (when (process-live-p process) (delete-process process)))))
+
+(ert-deftest a2ui-a2a-finish-reports-unparsable-body ()
+  ;; A non-SSE, non-JSON body (an HTML error page) is reported, not
+  ;; silently dropped.
+  (let* ((before (a2ui-test--a2a-buffer-count))
+         (conn (a2ui-test--conn))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-a2a-out*"))
+         (stderr (generate-new-buffer " *a2ui-a2a-err*"))
+         (process (make-process :name "a2ui-a2a-probe" :command '("true")
+                                :noquery t)))
+    (with-temp-file file (insert "{}"))
+    (with-current-buffer stdout (insert "<html>500 Internal Server Error</html>"))
+    (setf (a2ui--connection-state conn) 'busy)
+    (accept-process-output process 5)
+    (unwind-protect
+        (progn
+          (a2ui--a2a-finish conn process file stdout stderr)
+          (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                         "TRANSPORT_ERROR"))
+          (should (string-match-p
+                   "500 Internal Server Error"
+                   (plist-get (a2ui--connection-last-error conn) :message)))
+          (should (= (a2ui-test--a2a-buffer-count) before)))
+      (when (file-exists-p file) (delete-file file))
+      (dolist (buffer (list stdout stderr))
+        (when (buffer-live-p buffer) (kill-buffer buffer)))
+      (when (process-live-p process) (delete-process process)))))
+
 (provide 'a2ui-test)
-;;; a2ui-test.el ends here

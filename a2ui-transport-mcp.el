@@ -154,20 +154,24 @@ a `mimeType'."
 
 (defun a2ui-mcp-call (connection method params &optional callback)
   "Send METHOD with PARAMS on CONNECTION and register CALLBACK.
-Return the request id."
+Return the request id.  An id already awaiting a reply is skipped, so
+a reset counter cannot overwrite a live callback."
   (let* ((next (1+ (or (a2ui--mcp-option connection :next-id 0))))
          (id next)
          (pending (a2ui--mcp-option connection :pending
-                                    (make-hash-table :test #'equal)))
-         (request (a2ui-mcp-request id method params)))
-    (a2ui--mcp-set-option connection :next-id next)
-    (a2ui--mcp-set-option connection :pending pending)
-    (when callback
-      (puthash id callback pending))
-    (funcall (a2ui--mcp-option connection :send
-                               (lambda (_request) nil))
-             request)
-    id))
+                                    (make-hash-table :test #'equal))))
+    (while (gethash id pending)
+      (setq id (1+ id)))
+    (setq next id)
+    (let ((request (a2ui-mcp-request id method params)))
+      (a2ui--mcp-set-option connection :next-id next)
+      (a2ui--mcp-set-option connection :pending pending)
+      (when callback
+        (puthash id callback pending))
+      (funcall (a2ui--mcp-option connection :send
+                                 (lambda (_request) nil))
+               request)
+      id)))
 
 (defun a2ui-mcp-read-resource (connection uri &optional callback)
   "Read the MCP resource URI over CONNECTION.
@@ -287,16 +291,19 @@ instead of rendered."
 (defun a2ui--mcp-http-valid-p (body)
   "Return non-nil when BODY looks like a whole response.
 A JSON body is whole when it parses; an SSE body when it ends on a
-complete line.  A body that fails this test was cut short, so it is
+complete line.  Any SSE field opens a body - `id:' and a `:' comment
+are as legal as `data:' - so the detector uses the shared
+`a2ui--sse-body-p' instead of matching only the fields this client
+happens to send.  A body that fails this test was cut short, so it is
 reported instead of parsed into a silent partial result (R36)."
   (and (> (length body) 0)
-       (if (string-match-p "\\`data:\\|^event:" body)
+       (if (a2ui--sse-body-p body)
            (string-suffix-p "\n" body)
          (condition-case nil (progn (a2ui-json-parse body) t) (error nil)))))
 
 (defun a2ui--mcp-http-handle (connection body)
   "Parse the whole BODY of an HTTP response of CONNECTION."
-  (if (string-match-p "\\`data:\\|^event:" body)
+  (if (a2ui--sse-body-p body)
       ;; R34: a one-shot HTTP body can end without the blank line that
       ;; closes its last event, so flush the parser the same way the
       ;; A2A sentinel does.
@@ -307,36 +314,71 @@ reported instead of parsed into a silent partial result (R36)."
     (dolist (line (split-string body "\n"))
       (a2ui-mcp-handle-line connection line))))
 
+(defun a2ui--mcp-http-finish (connection process file stdout)
+  "Finish the HTTP transfer of PROCESS on CONNECTION.
+FILE is deleted and STDOUT killed whatever the outcome; a non-zero
+curl exit is a transport error, not a quiet empty reply."
+  (unwind-protect
+      (let ((status (process-exit-status process)))
+        (if (a2ui--curl-succeeded-p status)
+            (let ((body (a2ui--mcp-drain-output process stdout)))
+              (cond
+               ((zerop (length body)) nil)
+               ((a2ui--mcp-http-valid-p body)
+                (a2ui--mcp-http-handle connection body))
+               (t
+                ;; A truncated body must not be mistaken for a short one.
+                (a2ui--report-error
+                 connection "TRUNCATED_RESPONSE"
+                 (format "Incomplete HTTP response (%d bytes)" (length body))
+                 'transport))))
+          (unless (eq (a2ui--connection-state connection) 'closed)
+            (a2ui--report-error
+             connection "TRANSPORT_ERROR"
+             (if (numberp status)
+                 (format "curl exited with %d" status)
+               "curl was killed by a signal")
+             'transport))))
+    (when (file-exists-p file) (delete-file file))
+    (when (buffer-live-p stdout) (kill-buffer stdout))
+    (a2ui--flush connection)))
+
 (defun a2ui--mcp-send-http (connection request)
   "Send REQUEST to the Streamable HTTP endpoint of CONNECTION."
   (let* ((url (a2ui--mcp-option connection :url nil))
          (file (make-temp-file "a2ui_mcp" nil ".json"))
-         (stdout (generate-new-buffer " *a2ui-mcp-out*")))
+         (stdout (generate-new-buffer " *a2ui-mcp-out*"))
+         ;; Emacs reports `exit' and then `closed' for one process, so
+         ;; the finish must run exactly once.
+         (done nil)
+         (process nil))
     (with-temp-file file
       (insert (a2ui-json-serialize request)))
-    (make-process
-     :name "a2ui_mcp"
-     :buffer stdout
-     :noquery t
-     :coding 'utf-8-unix
-     :command (append (list "curl") (a2ui--mcp-curl-args url file))
-     :sentinel
-     (lambda (process event)
-       (when (string-match-p "finished" event)
-         (let ((body (a2ui--mcp-drain-output process stdout)))
-           (cond
-            ((zerop (length body)) nil)
-            ((a2ui--mcp-http-valid-p body)
-             (a2ui--mcp-http-handle connection body))
-            (t
-             ;; A truncated body must not be mistaken for a short one.
-             (a2ui--report-error
-              connection "TRUNCATED_RESPONSE"
-              (format "Incomplete HTTP response (%d bytes)" (length body))
-              'transport))))
-         (when (buffer-live-p stdout) (kill-buffer stdout))
-         (when (file-exists-p file) (delete-file file))
-         (a2ui--flush connection))))))
+    (condition-case nil
+        (setq process
+              (make-process
+               :name "a2ui_mcp"
+               :buffer stdout
+               :noquery t
+               :coding 'utf-8-unix
+               :command (append (list "curl") (a2ui--mcp-curl-args url file))
+               :sentinel
+               (lambda (process _event)
+                 (when (and (not done)
+                            (memq (process-status process)
+                                  '(exit signal closed)))
+                   (setq done t)
+                   (a2ui--mcp-http-finish connection process file stdout)))))
+      (file-missing
+       ;; The body file already exists when curl cannot be started, so
+       ;; clean up rather than surfacing a raw `file-missing'.
+       (a2ui--report-error connection "TRANSPORT_ERROR"
+                           "curl is not on PATH" 'transport)
+       (when (file-exists-p file) (delete-file file))
+       (when (buffer-live-p stdout) (kill-buffer stdout))
+       (unless (eq (a2ui--connection-state connection) 'closed)
+         (setf (a2ui--connection-state connection) 'ready))))
+    process))
 
 (defun a2ui--mcp-handshake (connection)
   "Run the MCP handshake on CONNECTION."
@@ -371,7 +413,27 @@ reported instead of parsed into a silent partial result (R36)."
                (a2ui--mcp-set-option connection :jsonl (a2ui--make-jsonl)))
              (dolist (object (a2ui-jsonl-feed
                               (a2ui--mcp-option connection :jsonl) chunk))
-               (a2ui-mcp-dispatch connection object))))))
+               (a2ui-mcp-dispatch connection object)))
+           :sentinel
+           ;; I3: a dead stdio server used to leave the connection
+           ;; `ready' with its pending callbacks orphaned, so every
+           ;; later call returned as if it had been sent.
+           (lambda (process _event)
+             (when (memq (process-status process) '(exit signal closed))
+               (when (buffer-live-p stderr)
+                 (let ((text (string-trim (a2ui--mcp-buffer-text stderr))))
+                   (when (> (length text) 0)
+                     (push (list (float-time) 'stderr text)
+                           (a2ui--connection-log connection))))
+                 (kill-buffer stderr))
+               ;; An explicit `a2ui-disconnect' kills the server on
+               ;; purpose; that is not a transport failure.
+               (unless (eq (a2ui--connection-state connection) 'closed)
+                 (a2ui--mcp-set-option connection :pending
+                                       (make-hash-table :test #'equal))
+                 (setf (a2ui--connection-state connection) 'closed)
+                 (a2ui--report-error connection "TRANSPORT_ERROR"
+                                     "MCP stdio server exited" 'transport)))))))
     (a2ui--mcp-set-option connection :process process)
     (a2ui--mcp-set-option connection :send
                           (lambda (request)

@@ -1124,6 +1124,30 @@ any point still yields its last event with every field it carried."
               (let ((pending (a2ui--sse-dispatch state)))
                 (when pending (list pending)))))))
 
+(defconst a2ui--sse-field-pattern
+  "^[ \t]*\\(?:data\\|event\\|id\\|retry\\):"
+  "Regexp matching the first line of an SSE body.
+Every field name the parser understands is accepted, because a legal
+stream may open with any of them; a body that only matched `data:'
+lost every reply that started with `id:' or a `:' comment.")
+
+(defun a2ui--sse-body-p (body)
+  "Return non-nil when BODY is a Server-Sent Events body.
+Any line that opens with an SSE field counts, so a body starting with
+`id:', `retry:' or a `:' comment is recognized like one starting with
+`data:'.  A body without such a line is not SSE, whatever else it
+holds."
+  (and (stringp body)
+       (string-match-p a2ui--sse-field-pattern body)
+       t))
+
+(defun a2ui--curl-succeeded-p (status)
+  "Return non-nil when curl exit STATUS means success.
+Anything but a number equal to zero - a signal, a missing status, a
+non-zero exit - is a failed transfer, which used to be invisible
+because only the `finished' sentinel event was handled."
+  (and (numberp status) (zerop status)))
+
 (cl-defstruct (a2ui--jsonl (:constructor a2ui--make-jsonl))
   (buffer ""))
 

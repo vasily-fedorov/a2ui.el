@@ -33,7 +33,9 @@
 
 (defun a2ui--feed-file-content (connection content &optional simulate)
   "Feed the A2UI stream CONTENT into CONNECTION.
-CONTENT is a JSON array of envelopes or newline-delimited JSON.  With
+CONTENT is a JSON array of envelopes, newline-delimited JSON, or the
+official example wrapper - a JSON object whose `messages' array holds
+the envelopes and whose `name' and `description' are metadata.  With
 SIMULATE non-nil the content is fed one character at a time through
 the incremental parsers, which is how the parsers get exercised
 against byte-level streaming."
@@ -51,6 +53,21 @@ against byte-level streaming."
                          state (substring content index (1+ index))))))))
      (t
       (setq envelopes (a2ui-jsonl-feed (a2ui--make-jsonl) content))))
+    ;; A wrapper file opens with one JSON object, so JSONL yields it as
+    ;; a single entry.  Unwrap its `messages' array: 129 of the 131
+    ;; official examples use this shape, and reading it as one envelope
+    ;; rendered nothing.  A file without a trailing newline leaves the
+    ;; object in the JSONL buffer, so fall back to parsing it whole.
+    (when (and (null envelopes)
+               (string-prefix-p "{" trimmed))
+      (let ((object (condition-case nil
+                        (a2ui-json-parse trimmed)
+                      (error nil))))
+        (when object (setq envelopes (list object)))))
+    (when (and (= (length envelopes) 1)
+               (a2ui--jobject-p (car envelopes))
+               (vectorp (a2ui--jget (car envelopes) "messages")))
+      (setq envelopes (append (a2ui--jget (car envelopes) "messages") nil)))
     (dolist (envelope envelopes)
       ;; A replayed stream has no wire, so the envelopes themselves are
       ;; the protocol log this connection can show.
@@ -65,8 +82,10 @@ against byte-level streaming."
 ;;;###autoload
 (defun a2ui-render-file (file &optional simulate)
   "Render the A2UI stream in FILE in a new buffer.
-FILE may hold a JSON array of envelopes or newline-delimited JSON.
-With SIMULATE non-nil the content is fed one character at a time."
+FILE may hold a JSON array of envelopes, newline-delimited JSON, or
+the official example wrapper - a JSON object with `name',
+`description' and a `messages' array of envelopes.  With SIMULATE
+non-nil the content is fed one character at a time."
   (interactive "fA2UI stream file: \nP")
   (let* ((name (file-name-base file))
          (connection (a2ui--make-connection
@@ -124,13 +143,17 @@ TARGET is a URL or a shell-like command line for a stdio server."
 
 ;;;###autoload
 (defun a2ui-disconnect ()
-  "Close the A2UI connection of the current buffer."
+  "Close the A2UI connection of the current buffer.
+The transport process is stored in `:process' by both transports, so
+an A2A stream is stopped here too, not only an MCP server."
   (interactive)
   (let* ((connection (a2ui--connection-required))
          (process (plist-get (a2ui--connection-options connection) :process)))
+    ;; Mark the connection closed first: the sentinel runs on the state
+    ;; change and must not report a deliberate disconnect as a failure.
+    (setf (a2ui--connection-state connection) 'closed)
     (when (process-live-p process)
       (delete-process process))
-    (setf (a2ui--connection-state connection) 'closed)
     (message "Disconnected %s" (a2ui--connection-name connection))))
 
 ;;;###autoload
