@@ -126,18 +126,21 @@ signals an error."
 (defun a2ui--widget-reset ()
   "Forget widgets whose text is gone, before a programmatic redraw.
 Deleting text does not delete an overlay: it collapses it to zero
-length, so a field that was just destroyed still reports a live
-buffer.  Keeping such a stub and then registering the freshly created
-field makes two widgets for one field, and `widget-setup' fails with
-`Overlapping fields'.  Call this AFTER the destructive edit, never
-before it, or the fields about to be deleted look alive."
+length.  Drop such a widget from the list *and* delete its overlay,
+because a leftover stub makes the next `widget-setup' invert the new
+field's markers, after which the field refuses input.  Call this
+AFTER the destructive edit, never before it."
   (setq widget-field-list
         (seq-filter (lambda (widget)
                       (let ((overlay (widget-get widget :field-overlay)))
-                        (and (overlayp overlay)
-                             (overlay-buffer overlay)
-                             (> (overlay-end overlay)
-                                (overlay-start overlay)))))
+                        (cond
+                         ((not (and (overlayp overlay) (overlay-buffer overlay)))
+                          nil)
+                         ((zerop (- (overlay-end overlay)
+                                    (overlay-start overlay)))
+                          (delete-overlay overlay)
+                          nil)
+                         (t t))))
                     widget-field-list))
   (setq widget-field-new nil))
 

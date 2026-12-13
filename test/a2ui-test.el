@@ -1760,5 +1760,79 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should (string-match-p "10/10" (buffer-string)))
       (should-not (string-match-p "99/10" (buffer-string))))))
 
+(ert-deftest a2ui-widget-slider-and-text-field-share-a-path ()
+  ;; The Slider's own refresh names one node to repaint.  A boolean
+  ;; force repainted every node bound to /v, including the TextField
+  ;; the user is editing: the field emptied, the model took the
+  ;; Slider's value, and further typing signalled
+  ;; "Attempt to change text outside editable field".
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"v\":5}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (press (lambda ()
+                  (widget-apply-action
+                   (a2ui-test--find-widget
+                    (lambda (widget)
+                      (and (eq (widget-type widget) 'push-button)
+                           (equal (widget-get widget :tag) "+"))))))))
+    (with-current-buffer buffer
+      (let ((field (a2ui-test--find-widget
+                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should field)
+        ;; A numeric model value must render as text, not as "".
+        (should (equal (widget-value field) "5"))
+        (goto-char (widget-field-start field))
+        (insert "abc")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
+                       "abc5"))
+        (should (a2ui--inside-field-p))
+        ;; The field's own text is not a number, so the Slider counts
+        ;; from 0: two presses give 1/10 then 2/10, model in step.
+        (dolist (expected '(1 2))
+          (funcall press)
+          (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v")
+                     expected))
+          (should (string-match-p
+                   (regexp-quote (format "[−] %d/10 [+]" expected))
+                   (substring-no-properties (buffer-string)))))
+        ;; The field kept its own edit and is still the field at point.
+        (should (a2ui--inside-field-p))
+        (should (equal (widget-value field) "abc5"))
+        (should-not (condition-case nil (progn (insert "d") nil) (error t)))
+        (should (equal (widget-value field) "abcd5"))))))
+
+(ert-deftest a2ui-render-patch-keeps-field-markers-ordered ()
+  ;; Deleting a node that contains a live field collapses the field's
+  ;; overlay to a zero-length stub.  Keeping the stub alive made the
+  ;; next `widget-setup' invert the fresh field's markers (from > to),
+  ;; after which every keystroke signalled text-read-only.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"tl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"tl\",\"component\":\"Text\",\"text\":\"tail\"}]"
+                  "{\"v\":5}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let* ((field (a2ui-test--find-widget
+                     (lambda (widget) (eq (widget-type widget) 'editable-field))))
+             (from (and field (marker-position (widget-get field :from))))
+             (to (and field (marker-position (widget-get field :to)))))
+        (should field)
+        (should (< from to))
+        ;; Point outside the field, so the old skip-at-point rule does
+        ;; not hide the corruption.
+        (goto-char (point-min))
+        (should-not (a2ui--inside-field-p))
+        (should (a2ui--patch-node surface "tf"))
+        (let ((live (a2ui-test--find-widget
+                     (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+          (should live)
+          (should (< (marker-position (widget-get live :from))
+                     (marker-position (widget-get live :to))))
+          (goto-char (widget-field-start live))
+          (should-not (condition-case nil (progn (insert "z") nil) (error t)))
+          (should (equal (widget-value live) "z5")))))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

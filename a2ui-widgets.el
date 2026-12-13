@@ -479,18 +479,21 @@ A bare label separator in front of a field reads as an empty label."
   (when-let ((label (a2ui--text node "label" context surface)))
     (a2ui--insert-chrome (concat label ": "))))
 
-(defun a2ui--write-path (path value surface &optional force)
+(defun a2ui--write-path (path value surface &optional force-id)
   "Write VALUE at PATH in SURFACE and redraw bound nodes.
-The node containing point is skipped unless FORCE is non-nil: a
-field's `:notify' fires on every keystroke, so rebuilding the field
-being edited would move point to the end of the fresh widget.  An
-action widget that renders its own state must pass FORCE."
+The node containing point is skipped, because a field's `:notify'
+fires on every keystroke and rebuilding the field being edited would
+destroy it.  FORCE-ID names one node to repaint regardless, for a
+widget whose action must refresh its own readout.  A boolean force
+would repaint every bound node, including a field the user is
+editing, so the caller passes an id instead."
   (when (and path (a2ui-set-data-value path value surface))
-    (let ((active (and (not force) (get-text-property (point) 'a2ui-node)))
+    (let ((active (get-text-property (point) 'a2ui-node))
           (mark (copy-marker (point))))
       (unwind-protect
           (dolist (id (a2ui-bindings-referencing surface path))
-            (unless (equal id active)
+            (when (or (equal id force-id)
+                      (not (equal id active)))
               (a2ui--patch-node surface id)))
         (when (marker-buffer mark)
           (goto-char (marker-position mark)))
@@ -522,11 +525,12 @@ action widget that renders its own state must pass FORCE."
  "TextField"
  (lambda (node context surface)
    (let* ((path (a2ui--bound-path node "value"))
-          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface))
           (hint (or (a2ui--text node "variant" context surface)
                     (a2ui--text node "textFieldType" context surface)
                     ""))
-          (initial (if (stringp value) value ""))
+          ;; A number written by a Slider on the same path is a real
+          ;; value; rendering it as "" emptied the field.
+          (initial (or (a2ui--string node "value" context surface) ""))
           (obscured (string-match-p "obscur\\|password" hint)))
      (a2ui--insert-label node context surface)
      (if obscured
@@ -705,15 +709,15 @@ or an invisible tag."
                     :tag "−"
                     :help-echo "Decrease"
                     :action (lambda (&rest _)
-                              (a2ui--write-path path
-                                                (funcall clamp
-                                                         (- (funcall live)
-                                                            step))
-                                                surface t)
-                              ;; FORCE repaints this node, because the
+                              ;; FORCE-ID repaints this node, because the
                               ;; readout is the only visible state.
                               (let ((inhibit-read-only t))
-                                (a2ui--patch-node surface (a2ui--node-id node)))))
+                                (a2ui--write-path path
+                                                  (funcall clamp
+                                                           (- (funcall live)
+                                                              step))
+                                                  surface
+                                                  (a2ui--node-id node)))))
      (a2ui--insert-chrome
       (format " %s/%s " (funcall clamp (funcall live))
               (max minimum maximum))
@@ -722,13 +726,13 @@ or an invisible tag."
                     :tag "+"
                     :help-echo "Increase"
                     :action (lambda (&rest _)
-                              (a2ui--write-path path
-                                                (funcall clamp
-                                                         (+ (funcall live)
-                                                            step))
-                                                surface t)
                               (let ((inhibit-read-only t))
-                                (a2ui--patch-node surface (a2ui--node-id node)))))
+                                (a2ui--write-path path
+                                                  (funcall clamp
+                                                           (+ (funcall live)
+                                                              step))
+                                                  surface
+                                                  (a2ui--node-id node)))))
      nil)))
 
 (a2ui-register-component
