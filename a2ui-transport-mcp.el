@@ -261,13 +261,62 @@ The result belongs to CONNECTION."
     (when (process-live-p process)
       (process-send-string process (concat (a2ui-json-serialize request) "\n")))))
 
-(defun a2ui--mcp-curl-args (url body-file)
-  "Return curl arguments posting BODY-FILE to the MCP URL."
-  (list "-sS" "--http1.1" "-X" "POST"
-        "-H" "Content-Type: application/json"
-        "-H" "Accept: application/json, text/event-stream"
-        "--data-binary" (concat "@" body-file)
-        url))
+(defun a2ui--mcp-session-id-from-headers (headers)
+  "Return the `Mcp-Session-Id' value of dumped HTTP HEADERS, or nil.
+HTTP header names are case-insensitive and a dumped block holds one
+`Name: value' pair per line, so the match folds case and is anchored
+to a whole line."
+  (let ((case-fold-search t)
+        (value nil))
+    (when (stringp headers)
+      (dolist (line (split-string headers "\n" t))
+        (unless value
+          (when (string-match
+                 "\\`[ \t]*mcp-session-id:[ \t]*\\(.*?\\)[ \t\r]*\\'" line)
+            (setq value (match-string 1 line))))))
+    (and value (not (string-empty-p value)) value)))
+
+(defun a2ui--mcp-capture-session-id (connection header-file)
+  "Record the session id dumped into HEADER-FILE on CONNECTION.
+A server without session state sends no header, which is not an
+error, and the absence leaves a previously known id alone."
+  (let ((id (a2ui--mcp-session-id-from-headers
+             (when (file-readable-p header-file)
+               (with-temp-buffer
+                 (insert-file-contents header-file)
+                 (buffer-string))))))
+    (when id
+      (a2ui--mcp-set-option connection :session-id id))
+    id))
+
+(defun a2ui--mcp-protocol-headers (connection)
+  "Return the header arguments CONNECTION's session state requires.
+Only a known session id and a negotiated protocol version are sent;
+before the initialize reply both are unknown and the request carries
+neither, as the spec requires of initialize itself."
+  (let ((session-id (a2ui--mcp-option connection :session-id nil))
+        (version (a2ui--mcp-option connection :protocol-version nil)))
+    (append
+     (when (stringp session-id)
+       (list "-H" (concat "Mcp-Session-Id: " session-id)))
+     (when (stringp version)
+       (list "-H" (concat "MCP-Protocol-Version: " version))))))
+
+(defun a2ui--mcp-curl-args (connection body-file)
+  "Return the curl arguments posting BODY-FILE to CONNECTION.
+The value is a plist (:args ARGS :header-file FILE): ARGS is the curl
+command line, and FILE receives the response headers, so the caller
+can read the session id and then delete it with the body."
+  (let* ((url (a2ui--mcp-option connection :url nil))
+         (header-file (concat body-file ".headers")))
+    (list :args (append (list "-sS" "--http1.1" "-X" "POST"
+                              "-H" "Content-Type: application/json"
+                              "-H" "Accept: application/json, text/event-stream"
+                              "--dump-header" header-file)
+                        (a2ui--mcp-protocol-headers connection)
+                        (list "--data-binary" (concat "@" body-file)
+                              url))
+          :header-file header-file)))
 
 (defun a2ui--mcp-buffer-text (buffer)
   "Return the whole text of BUFFER, or an empty string when it is gone."
@@ -315,14 +364,19 @@ reported instead of parsed into a silent partial result (R36)."
     (dolist (line (split-string body "\n"))
       (a2ui-mcp-handle-line connection line))))
 
-(defun a2ui--mcp-http-finish (connection process file stdout)
+(defun a2ui--mcp-http-finish (connection process file stdout header-file)
   "Finish the HTTP transfer of PROCESS on CONNECTION.
-FILE is deleted and STDOUT killed whatever the outcome; a non-zero
-curl exit is a transport error, not a quiet empty reply."
+FILE and HEADER-FILE are deleted and STDOUT killed whatever the
+outcome; a non-zero curl exit is a transport error, not a quiet empty
+reply."
   (unwind-protect
       (let ((status (process-exit-status process)))
         (if (a2ui--curl-succeeded-p status)
             (let ((body (a2ui--mcp-drain-output process stdout)))
+              ;; The session id is only known from a reply's headers, so
+              ;; it is recorded before the body is dispatched - the
+              ;; initialized notification and every later call need it.
+              (a2ui--mcp-capture-session-id connection header-file)
               (cond
                ((zerop (length body)) nil)
                ((a2ui--mcp-http-valid-p body)
@@ -341,13 +395,14 @@ curl exit is a transport error, not a quiet empty reply."
                "curl was killed by a signal")
              'transport))))
     (when (file-exists-p file) (delete-file file))
+    (when (file-exists-p header-file) (delete-file header-file))
     (when (buffer-live-p stdout) (kill-buffer stdout))
     (a2ui--flush connection)))
 
 (defun a2ui--mcp-send-http (connection request)
   "Send REQUEST to the Streamable HTTP endpoint of CONNECTION."
-  (let* ((url (a2ui--mcp-option connection :url nil))
-         (file (make-temp-file "a2ui_mcp" nil ".json"))
+  (let* ((file (make-temp-file "a2ui_mcp" nil ".json"))
+         (header-file nil)
          (stdout (generate-new-buffer " *a2ui-mcp-out*"))
          ;; A non-ASCII argument must not make the write ask Emacs for a
          ;; coding system (it signals in batch).
@@ -359,26 +414,31 @@ curl exit is a transport error, not a quiet empty reply."
     (with-temp-file file
       (insert (a2ui-json-serialize request)))
     (condition-case nil
-        (setq process
-              (make-process
-               :name "a2ui_mcp"
-               :buffer stdout
-               :noquery t
-               :coding 'utf-8-unix
-               :command (append (list "curl") (a2ui--mcp-curl-args url file))
-               :sentinel
-               (lambda (process _event)
-                 (when (and (not done)
-                            (memq (process-status process)
-                                  '(exit signal closed)))
-                   (setq done t)
-                   (a2ui--mcp-http-finish connection process file stdout)))))
+        (let ((curl (a2ui--mcp-curl-args connection file)))
+          (setq header-file (plist-get curl :header-file))
+          (setq process
+                (make-process
+                 :name "a2ui_mcp"
+                 :buffer stdout
+                 :noquery t
+                 :coding 'utf-8-unix
+                 :command (append (list "curl") (plist-get curl :args))
+                 :sentinel
+                 (lambda (process _event)
+                   (when (and (not done)
+                              (memq (process-status process)
+                                    '(exit signal closed)))
+                     (setq done t)
+                     (a2ui--mcp-http-finish connection process file stdout
+                                            header-file))))))
       (file-missing
        ;; The body file already exists when curl cannot be started, so
        ;; clean up rather than surfacing a raw `file-missing'.
        (a2ui--report-error connection "TRANSPORT_ERROR"
                            "curl is not on PATH" 'transport)
        (when (file-exists-p file) (delete-file file))
+       (when (and header-file (file-exists-p header-file))
+         (delete-file header-file))
        (when (buffer-live-p stdout) (kill-buffer stdout))
        (unless (eq (a2ui--connection-state connection) 'closed)
          (setf (a2ui--connection-state connection) 'ready))))

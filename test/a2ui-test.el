@@ -3025,4 +3025,53 @@ The process buffers are named \" *a2ui-a2a-out*\" and
               (should (= (buffer-size) before)))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+;;; MCP Streamable HTTP session state
+
+(defun a2ui-test--mcp-http-conn (&rest options)
+  "Return an HTTP MCP connection with OPTIONS merged into its plist."
+  (let ((conn (a2ui-test--mcp-conn)))
+    (a2ui--mcp-set-option conn :url "http://localhost:9/mcp")
+    (while options
+      (a2ui--mcp-set-option conn (car options) (cadr options))
+      (setq options (cddr options)))
+    conn))
+
+(ert-deftest a2ui-mcp-curl-args-dumps-headers ()
+  ;; Without the dump the session id in the reply headers is unreachable.
+  (let* ((conn (a2ui-test--mcp-http-conn))
+         (curl (a2ui--mcp-curl-args conn "/tmp/a2ui_body.json"))
+         (args (plist-get curl :args))
+         (header-file (plist-get curl :header-file)))
+    (should (member "--dump-header" args))
+    (should (equal (cadr (member "--dump-header" args)) header-file))
+    (should (stringp header-file))
+    (should (member (concat "@" "/tmp/a2ui_body.json") args))))
+
+(ert-deftest a2ui-mcp-http-session-id-parsed ()
+  ;; HTTP header names are case-insensitive; a conforming server may
+  ;; spell the header any way it likes.
+  (should (equal (a2ui--mcp-session-id-from-headers
+                  "HTTP/1.1 200 OK\r\nMcp-Session-Id: abc123\r\n\r\n")
+                 "abc123"))
+  (should (equal (a2ui--mcp-session-id-from-headers
+                  "HTTP/1.1 200 OK\r\nmcp-session-id: abc123\r\n\r\n")
+                 "abc123"))
+  (should-not (a2ui--mcp-session-id-from-headers
+               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")))
+
+(ert-deftest a2ui-mcp-http-request-headers ()
+  (let* ((conn (a2ui-test--mcp-http-conn
+                :session-id "S1" :protocol-version "2025-06-18"))
+         (args (plist-get (a2ui--mcp-curl-args conn "/tmp/a2ui_body.json")
+                          :args)))
+    (should (member "Mcp-Session-Id: S1" args))
+    (should (member "MCP-Protocol-Version: 2025-06-18" args)))
+  (let* ((conn (a2ui-test--mcp-http-conn))
+         (args (plist-get (a2ui--mcp-curl-args conn "/tmp/a2ui_body.json")
+                          :args)))
+    (should-not (seq-some (lambda (arg) (string-prefix-p "Mcp-Session-Id:" arg))
+                          args))
+    (should-not (seq-some (lambda (arg) (string-prefix-p "MCP-Protocol-Version:" arg))
+                          args))))
+
 (provide 'a2ui-test)
