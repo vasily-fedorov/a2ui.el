@@ -11,6 +11,7 @@
 (require 'a2ui-render)
 (require 'a2ui-widgets)
 (require 'a2ui-transport-a2a)
+(require 'a2ui-transport-mcp)
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -2186,6 +2187,45 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should (equal (a2ui--jget (a2ui--jget (aref parts 0) "metadata") "mimeType")
                      "application/a2ui+json"))
       (should (a2ui--jget (aref parts 0) "data")))))
+
+;;; MCP message layer
+
+(ert-deftest a2ui-mcp-request-shape ()
+  (let ((request (a2ui-mcp-request 7 "tools/list" (a2ui-json-parse "{}"))))
+    (should (equal (a2ui--jget request "jsonrpc") "2.0"))
+    (should (equal (a2ui--jget request "id") 7))
+    (should (equal (a2ui--jget request "method") "tools/list"))
+    (should (a2ui--jhas request "params"))))
+
+(ert-deftest a2ui-mcp-initialize-carries-capabilities ()
+  (let* ((conn (a2ui-test--conn))
+         (request (a2ui-mcp-initialize-request conn))
+         (capabilities (a2ui--jget (a2ui--jget request "params") "capabilities"))
+         (a2ui (a2ui--jget (a2ui--jget capabilities "experimental") "a2ui")))
+    (should (equal (a2ui--jget request "method") "initialize"))
+    (should a2ui)
+    (should (a2ui--jget a2ui (a2ui--connection-version conn)))
+    (should (a2ui--jget (a2ui--jget request "params") "clientInfo"))))
+
+(ert-deftest a2ui-mcp-extract-from-resource ()
+  (let ((result (a2ui-json-parse
+                 "{\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"a2ui://s\",\"mimeType\":\"application/a2ui+json\",\"text\":\"{\\\"createSurface\\\":{\\\"surfaceId\\\":\\\"s\\\"}}\"}}]}")))
+    (should (= (length (a2ui-mcp-extract-envelopes result)) 1))))
+
+(ert-deftest a2ui-mcp-extract-from-structured-content ()
+  (let ((result (a2ui-json-parse
+                 "{\"structuredContent\":{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}}")))
+    (should (= (length (a2ui-mcp-extract-envelopes result)) 1))))
+
+(ert-deftest a2ui-mcp-extract-from-meta ()
+  (let ((result (a2ui-json-parse
+                 "{\"_meta\":{\"org.a2ui/ui\":{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/a\",\"value\":1}}}}")))
+    (should (= (length (a2ui-mcp-extract-envelopes result)) 1))))
+
+(ert-deftest a2ui-mcp-resource-uri ()
+  (let ((result (a2ui-json-parse
+                 "{\"_meta\":{\"org.a2ui/ui\":\"a2ui://layouts/login\"}}")))
+    (should (equal (a2ui-mcp-resource-uri result) "a2ui://layouts/login"))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
