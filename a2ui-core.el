@@ -1054,6 +1054,15 @@ resolve path bindings against CONTEXT-PATH and SURFACE."
             raw))
    (t nil)))
 
+(defun a2ui--action-payload (envelope)
+  "Return the action object carried by ENVELOPE.
+v0.8 wraps it in `userAction', v0.9+ in `action', and an error report
+in `error'; a bare envelope is returned unchanged."
+  (or (a2ui--jget envelope "action")
+      (a2ui--jget envelope "userAction")
+      (a2ui--jget envelope "error")
+      envelope))
+
 (defun a2ui--action-envelope (version payload)
   "Return the wire envelope for ACTION PAYLOAD of VERSION.
 v0.8 sends `userAction'; v0.9 and v1.0 send `action'."

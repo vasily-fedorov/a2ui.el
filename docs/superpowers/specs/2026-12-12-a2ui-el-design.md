@@ -32,10 +32,11 @@
   пустой экран, поэтому отправка добавлена в объём (`a2ui-connect-agui`).
 
 - Действия в AG-UI-режиме — реализованы и проверены на живом сервере. У AG-UI нет бокового канала
-  для событий рендерера, поэтому `userAction`/`action` уходит **содержимым нового пользовательского
-  хода** в том же `threadId` (`a2ui-a2a-agui-action-request`), как это делает эталонная интеграция
-  A2UI (`runTurn (sessionId, JSON.stringify (actionMessage))`). Тело запроса — тот же
-  `threadId`/`runId`/`messages`/`forwardedProps`, что и у обычного хода.
+  для событий рендерера, поэтому `userAction`/`action` уходит в канонический слот
+  `forwardedProps.a2uiAction.userAction` нового запуска в том же `threadId`
+  (`a2ui-a2a-agui-action-request`), а `messages` остаётся пустым массивом: действие — не реплика
+  диалога. Плоская форма `a2uiAction` — legacy-фолбэк сервера, клиент её не отправляет. Тело
+  запроса — тот же `threadId`/`runId`/`messages`/`forwardedProps`, что и у обычного хода.
 
   Ловушка, найденная при этом: `json-serialize` возвращает **unibyte** строку UTF-8, и вложить её
   как JSON-значение нельзя — падает `json-value-p` на первом же не-ASCII символе. Для вложения есть

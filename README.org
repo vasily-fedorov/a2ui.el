@@ -173,8 +173,8 @@ that declare =acceptsInlineCatalogs= can then use them.
   =auth-source=; see [[*Authenticating][Authenticating]].
 - Buttons work over both protocols.  A2A sends the action as a
   =message/send= data part; AG-UI has no side channel, so the action
-  envelope is sent as the text of a new turn in the same thread, which is
-  what the reference integration does.
+  envelope is sent in the canonical =forwardedProps.a2uiAction.userAction=
+  slot of a new run in the same thread, with an empty =messages= array.
 
 * Tests
 

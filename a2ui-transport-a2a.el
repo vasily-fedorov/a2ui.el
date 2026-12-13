@@ -240,12 +240,25 @@ capability keys are sent for the same reason as in A2A."
 
 (defun a2ui-a2a-agui-action-request (connection envelope)
   "Return the AG-UI run body reporting ENVELOPE over CONNECTION.
-AG-UI has no side channel for renderer events: an agent receives the
-A2UI message as the text of a new user turn in the same thread, which
-is what the reference integration does (`runTurn (JSON.stringify
-actionMessage)').  Sending it as JSON-RPC, as this client used to, is
-rejected with HTTP 400 by an AG-UI endpoint."
-  (a2ui--agui-body connection (a2ui-json-embed envelope)))
+The canonical AG-UI binding puts the action in
+`forwardedProps.a2uiAction.userAction' and leaves `messages' empty:
+an action is not conversation content.  The flat `a2uiAction' shape is
+the server's legacy fallback, not something this client sends.
+Sending the envelope as JSON-RPC, as this client once did, is rejected
+with HTTP 400 by an AG-UI endpoint."
+  (let ((thread (or (a2ui--connection-context-id connection)
+                    (format "a2ui-%s" (format-time-string "%s%N"))))
+        (capabilities (a2ui-get-client-capabilities
+                       (a2ui--connection-version connection))))
+    (list (cons "threadId" thread)
+          (cons "runId" (a2ui--agui-run-id))
+          (cons "messages" (vector))
+          (cons "forwardedProps"
+                (list (cons "a2uiRendererCapabilities" capabilities)
+                      (cons "a2uiClientCapabilities" capabilities)
+                      (cons "a2uiAction"
+                            (list (cons "userAction"
+                                        (a2ui--action-payload envelope)))))))))
 
 (defun a2ui-a2a-request (connection text &optional method)
   "Return the JSON-RPC request for TEXT over CONNECTION.

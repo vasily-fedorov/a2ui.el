@@ -2872,20 +2872,63 @@ The process buffers are named \" *a2ui-a2a-out*\" and
     (should (string-match-p "\u044f\u0447\u043c\u0435\u043d\u044c" captured))))
 
 (ert-deftest a2ui-a2a-agui-action-request-shape ()
-  ;; AG-UI carries a renderer event as the text of a new turn.
+  ;; The canonical AG-UI binding: the action travels in
+  ;; forwardedProps.a2uiAction.userAction and messages is empty.
   (let* ((conn (a2ui-test--conn))
          (envelope (a2ui-json-parse
                     "{\"version\":\"1.0\",\"action\":{\"name\":\"save\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{\"area\":\"5 ha\"}}}"))
          (request (a2ui-a2a-agui-action-request conn envelope))
-         (first (aref (a2ui--jget request "messages") 0))
-         (content (a2ui--jget first "content")))
-    (should (equal (a2ui--jget first "role") "user"))
-    (should (stringp content))
-    ;; The content is the serialized A2UI message itself.
-    (should (equal (a2ui--jget (a2ui-json-parse content) "action")
-                   (a2ui--jget envelope "action")))
-    (should (a2ui--jget (a2ui--jget request "forwardedProps")
-                        "a2uiRendererCapabilities"))))
+         (props (a2ui--jget request "forwardedProps"))
+         (user-action (a2ui--jget (a2ui--jget props "a2uiAction") "userAction")))
+    (should (equal (length (a2ui--jget request "messages")) 0))
+    (should (stringp (a2ui--jget request "threadId")))
+    (should (stringp (a2ui--jget request "runId")))
+    (should (equal (a2ui--jget user-action "name") "save"))
+    (should (equal (a2ui--jget user-action "surfaceId") "s"))
+    (should (equal (a2ui--jget user-action "sourceComponentId") "b"))
+    (should (equal (a2ui--jget user-action "timestamp") "t"))
+    (should (equal (a2ui--jget user-action "context")
+                   (a2ui-json-parse "{\"area\":\"5 ha\"}")))
+    ;; Both capability keys travel or the run fails with RUN_ERROR.
+    (should (equal (a2ui--jget props "a2uiRendererCapabilities")
+                   (a2ui-get-client-capabilities "v0.9")))
+    (should (equal (a2ui--jget props "a2uiClientCapabilities")
+                   (a2ui-get-client-capabilities "v0.9")))))
+
+(ert-deftest a2ui-a2a-agui-action-request-v08-useraction ()
+  ;; v0.8 spells the payload `userAction'; it lands in the same slot.
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"v0.8\",\"userAction\":{\"name\":\"order_submit\",\"surfaceId\":\"form\",\"sourceComponentId\":\"go\",\"timestamp\":\"t\",\"context\":{\"crop\":\"wheat\"}}}"))
+         (request (a2ui-a2a-agui-action-request conn envelope))
+         (user-action (a2ui--jget
+                       (a2ui--jget (a2ui--jget request "forwardedProps")
+                                   "a2uiAction")
+                       "userAction")))
+    (should (equal (length (a2ui--jget request "messages")) 0))
+    (should (equal (a2ui--jget user-action "name") "order_submit"))
+    (should (equal (a2ui--jget user-action "surfaceId") "form"))
+    (should (equal (a2ui--jget user-action "sourceComponentId") "go"))
+    (should (equal (a2ui--jget user-action "timestamp") "t"))
+    (should (equal (a2ui--jget user-action "context")
+                   (a2ui-json-parse "{\"crop\":\"wheat\"}")))))
+
+(ert-deftest a2ui-a2a-agui-action-request-keeps-messages-clean ()
+  ;; Not one serialized A2UI envelope in `messages': the action JSON
+  ;; appears only under forwardedProps.
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"action\":{\"name\":\"save\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"context\":{\"area\":\"5 ha\"}}}"))
+         (body (a2ui-json-serialize
+                (a2ui-a2a-agui-action-request conn envelope)))
+         (request (a2ui-json-parse body)))
+    (should (equal (length (a2ui--jget request "messages")) 0))
+    (should-not (string-match-p "\"role\"" body))
+    (should-not (string-match-p "\"content\"" body))
+    (should-not (string-match-p "\"version\"" body))
+    (should (string-match-p "\"forwardedProps\"" body))
+    (should (string-match-p "\"userAction\"" body))
+    (should (string-match-p "\"save\"" body))))
 
 (ert-deftest a2ui-a2a-send-envelope-uses-the-agui-body ()
   (let* ((conn (a2ui-test--conn))

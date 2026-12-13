@@ -548,10 +548,7 @@ exits; a failed spawn releases them here."
 A tool takes the action or error object itself, not the envelope that
 wraps it: the recipe server's `action' tool reads `arguments.name' and
 `arguments.context' (R38, measured)."
-  (or (a2ui--jget envelope "action")
-      (a2ui--jget envelope "userAction")
-      (a2ui--jget envelope "error")
-      envelope))
+  (a2ui--action-payload envelope))
 
 (defun a2ui--mcp-action-sender (connection)
   "Return the `a2ui--connection-send' function for CONNECTION.
