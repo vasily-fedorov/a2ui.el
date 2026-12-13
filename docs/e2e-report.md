@@ -9,7 +9,7 @@ the row says SKIP and quotes the failure.
 | Stand | Source | Command | Result | Notes |
 |---|---|---|---|---|
 | 1. Recorded streams | `catalogs/basic/{v0_9,v0_9_1,v1}/examples` (131 files) | replay script, `a2ui-render-file` | **PASS 131/131** | needs a one-line `messages` extraction, see below |
-| 2. ADK restaurant agent | `samples/agent/adk/restaurant_finder` on :10002 | `uv run python __main__.py --port 10002` | **SKIP** | exits 1 before binding a port: no `GEMINI_API_KEY` |
+| 2. ADK restaurant agent | `samples/agent/adk/restaurant_finder` on :10002 | `env -u GEMINI_API_KEY timeout 60 uv run python __main__.py --port 10002` | **SKIP** | exits 1 before binding a port: `ERROR:__main__:Error: GEMINI_API_KEY environment variable not set and GOOGLE_GENAI_USE_VERTEXAI is not TRUE.` |
 | 3. MCP server | `samples/community/mcp/a2ui-over-mcp-recipe` | `a2ui-connect-mcp` over stdio | **PASS** | `mcp<2` required; form and card both render |
 | 4. Scripted E2E agent | `e2e/agents/python` on :10010 | `./test/e2e/run-a2a-stand.sh` | **PASS** | no API key needed; `root=nil` is correct for v1.0 |
 
@@ -111,14 +111,21 @@ EXIT=1
 $ cat /tmp/stand2.out
 $ cat /tmp/stand2.err
 ERROR:__main__:Error: GEMINI_API_KEY environment variable not set and GOOGLE_GENAI_USE_VERTEXAI is not TRUE.
+$ curl -s -o /dev/null -w '%{http_code}\n' --max-time 3 http://localhost:10002/.well-known/agent-card.json
+000
 $ ss -ltn | grep 10002 || echo "nothing listening on 10002"
 nothing listening on 10002
 ```
 
-The agent raises before it binds a port, so nothing can connect to it.  The
+The agent raises before it binds a port, so nothing can connect to it: the
+card request above fails at the socket level (curl exit 7, HTTP `000`).  The
 repository holds no key (its `.env.example` only shows
-`GEMINI_API_KEY=your_gemini_api_key_here`).  This is a SKIP, not a pass and
-not a vague "needs a backend": the stand never reached the A2A level.
+`GEMINI_API_KEY=your_gemini_api_key_here`), and `GOOGLE_GENAI_USE_VERTEXAI`
+is unset on this machine.  This is a SKIP, not a pass and not a vague "needs
+a backend": the stand never reached the A2A level.  The ADK scenario it
+exists to exercise (restaurant List -> button -> `userAction` -> booking
+form with text and date-time inputs -> confirm) therefore remains
+unexercised here; only Stand 4's scripted agent covers the A2A wire path.
 
 ## Stand 3 — MCP recipe server
 
