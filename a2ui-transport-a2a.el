@@ -338,9 +338,8 @@ sent, which keeps a deliberate repeat across turns visible."
       (a2ui--insert-agent-text connection text)
       text)))
 
-(defun a2ui-a2a-action-part (connection envelope)
-  "Return the A2A data part carrying ENVELOPE over CONNECTION."
-  (ignore connection)
+(defun a2ui-a2a-action-part (envelope)
+  "Return the A2A data part carrying ENVELOPE."
   (list (cons "kind" "data")
         (cons "metadata" (list (cons "mimeType" (a2ui-a2a-part-mime))))
         (cons "data" envelope)))
@@ -504,8 +503,7 @@ The request carries ENVELOPE as its only part."
                          (cons "metadata"
                                (a2ui--capabilities-metadata version))
                          (cons "parts"
-                               (vector (a2ui-a2a-action-part
-                                        connection envelope)))))))
+                               (vector (a2ui-a2a-action-part envelope)))))))
     (list (cons "jsonrpc" "2.0")
           (cons "id" (number-to-string (random 1000000)))
           (cons "method" "message/send")

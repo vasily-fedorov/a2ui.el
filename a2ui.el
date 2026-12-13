@@ -155,8 +155,9 @@ instead of leaving an empty buffer."
 (defun a2ui-connect-a2a (url &optional version name)
   "Connect to the A2A server at URL and display its surfaces.
 VERSION forces a protocol version; NAME names the buffer."
-  (interactive "sA2A endpoint URL: \nsProtocol version (empty for auto): ")
+  (interactive "sA2A endpoint URL: \nsProtocol version (empty for auto): \nsBuffer name: ")
   (let* ((version (and (stringp version) (not (string-empty-p version)) version))
+         (name (and (stringp name) (not (string-empty-p name)) name))
          (connection (a2ui-a2a-connect url version name)))
     (unless noninteractive
       (pop-to-buffer (a2ui--connection-buffer connection))

@@ -444,6 +444,46 @@ reply."
          (setf (a2ui--connection-state connection) 'ready))))
     process))
 
+(defun a2ui--mcp-notify (connection notification)
+  "Send NOTIFICATION on CONNECTION without expecting a reply.
+A notification has no id, so no result can ever answer it: nothing is
+registered in `:pending'.  The stdio path writes the line to the
+process; the HTTP path starts a detached curl whose only job is to
+deliver the body and release the scratch file and buffer, so no
+pending entry and no waiting callback are created."
+  (if (a2ui--mcp-option connection :process nil)
+      (a2ui--mcp-send-stdio connection notification)
+    (a2ui--mcp-send-notification-http connection notification)))
+
+(defun a2ui--mcp-send-notification-http (connection notification)
+  "Deliver NOTIFICATION to the HTTP endpoint of CONNECTION, fire-and-forget.
+The reply, an empty 202, is never read, so no `:pending' entry is
+created.  FILE and STDOUT are released by the sentinel as soon as curl
+exits; a failed spawn releases them here."
+  (let* ((file (make-temp-file "a2ui_mcp" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-mcp-note*"))
+         (coding-system-for-write 'utf-8-unix)
+         (curl (a2ui--mcp-curl-args connection file))
+         (header-file (plist-get curl :header-file)))
+    (with-temp-file file
+      (insert (a2ui-json-serialize notification)))
+    (condition-case nil
+        (make-process
+         :name "a2ui_mcp_note"
+         :buffer stdout
+         :noquery t
+         :coding 'utf-8-unix
+         :command (append (list "curl") (plist-get curl :args))
+         :sentinel
+         (lambda (process _event)
+           (when (memq (process-status process) '(exit signal closed))
+             (when (file-exists-p file) (delete-file file))
+             (when (file-exists-p header-file) (delete-file header-file))
+             (when (buffer-live-p stdout) (kill-buffer stdout)))))
+      (file-missing
+       (when (file-exists-p file) (delete-file file))
+       (when (buffer-live-p stdout) (kill-buffer stdout))))))
+
 (defun a2ui--mcp-handshake (connection)
   "Run the MCP handshake on CONNECTION."
   (a2ui-mcp-call
@@ -453,8 +493,7 @@ reply."
      (let ((version (a2ui--jget result "protocolVersion")))
        (when (stringp version)
          (a2ui--mcp-set-option connection :protocol-version version)))
-     (funcall (a2ui--mcp-option connection :send (lambda (_request) nil))
-              (a2ui-mcp-initialized-notification))
+     (a2ui--mcp-notify connection (a2ui-mcp-initialized-notification))
      (a2ui-mcp-call
       connection "tools/list" (a2ui-json-parse "{}")
       (lambda (tools)

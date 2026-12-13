@@ -2059,7 +2059,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
 (ert-deftest a2ui-a2a-action-part ()
   (let* ((conn (a2ui-test--conn))
          (envelope (a2ui-json-parse "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{}}}"))
-         (part (a2ui-a2a-action-part conn envelope)))
+         (part (a2ui-a2a-action-part envelope)))
     (should (equal (a2ui--jget (a2ui--jget part "metadata") "mimeType")
                    "application/a2ui+json"))
     (should (a2ui--jget part "data"))))
@@ -3143,5 +3143,61 @@ The process buffers are named \" *a2ui-a2a-out*\" and
       (delete-file file)
       (when (buffer-live-p plain-buffer) (kill-buffer plain-buffer))
       (when (buffer-live-p simulated-buffer) (kill-buffer simulated-buffer)))))
+
+(ert-deftest a2ui-a2a-action-part-without-connection ()
+  "The action part names the MIME and carries the envelope unchanged."
+  (let ((envelope (a2ui-json-parse
+                   "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{}}}")))
+    (let ((part (a2ui-a2a-action-part envelope)))
+      (should (equal (a2ui--jget part "kind") "data"))
+      (should (equal (a2ui--jget (a2ui--jget part "metadata") "mimeType")
+                     a2ui-a2a-mime-canonical))
+      (should (eq (a2ui--jget part "data") envelope)))
+    (let ((a2ui-write-deprecated-mime t))
+      (let ((part (a2ui-a2a-action-part envelope)))
+        (should (equal (a2ui--jget (a2ui--jget part "metadata") "mimeType")
+                       a2ui-a2a-mime-legacy))
+        (should (eq (a2ui--jget part "data") envelope))))))
+
+(ert-deftest a2ui-connect-a2a-interactive-spec ()
+  "The interactive spec prompts for url, version and buffer name."
+  (should (= (length (split-string (cadr (interactive-form #'a2ui-connect-a2a))
+                                   "\n"))
+             3))
+  (let* ((seen nil)
+         (connection (a2ui-test--conn)))
+    (cl-letf (((symbol-function 'a2ui-a2a-connect)
+               (lambda (_url version _name) (setq seen version) connection)))
+      (a2ui-connect-a2a "https://example.test" "v0.9")
+      (should (equal seen "v0.9")))))
+
+(ert-deftest a2ui-mcp-initialized-notification-is-not-pending ()
+  "The initialized notification leaves no callback awaiting a reply."
+  (let* ((requests nil)
+         (connection
+          (a2ui--make-connection
+           :name "test" :kind 'mcp :version "v1.0" :state 'ready
+           :surfaces (make-hash-table :test #'equal)
+           :options (list :pending (make-hash-table :test #'equal)
+                          :next-id 0
+                          :url "http://127.0.0.1:9/mcp")
+           :send (lambda (request) (push request requests)))))
+    (unwind-protect
+        (let ((spawned nil))
+          ;; The HTTP path must not spawn curl synchronously with a
+          ;; callback; stub `make-process' so nothing leaves the test.
+          (cl-letf (((symbol-function 'make-process)
+                     (lambda (&rest args) (push args spawned) nil)))
+            (a2ui--mcp-notify connection (a2ui-mcp-initialized-notification)))
+          ;; The HTTP path is fire-and-forget: no pending entry is made and
+          ;; the notification never goes through the request sender.
+          (should (= 0 (hash-table-count (a2ui--mcp-option connection :pending))))
+          (should-not requests)
+          (should (= 1 (length spawned))))
+      (let ((buffers (buffer-list)))
+        (dolist (one buffers)
+          (when (and (string-prefix-p " *a2ui-mcp-note*" (buffer-name one))
+                     (buffer-live-p one))
+            (kill-buffer one)))))))
 
 (provide 'a2ui-test)
