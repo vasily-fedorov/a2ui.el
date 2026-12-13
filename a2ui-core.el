@@ -1017,5 +1017,107 @@ looked up in `a2ui-local-action-functions' first."
           (funcall send envelope))
         envelope))))
 
+;;; Streaming parsers
+;;
+;; The transport contract requires message framing and incremental
+;; delivery.  Both parsers keep their own buffer, so input can be
+;; split at any position, including inside a line or a multi-byte
+;; character (the process coding system decodes characters before
+;; they reach these functions).
+
+(cl-defstruct (a2ui--sse (:constructor a2ui--make-sse))
+  (buffer "")
+  (event nil)
+  (data nil)
+  (id nil))
+
+(defun a2ui--sse-reset (state)
+  "Clear the pending fields of STATE."
+  (setf (a2ui--sse-event state) nil
+        (a2ui--sse-data state) nil
+        (a2ui--sse-id state) nil))
+
+(defun a2ui--sse-dispatch (state)
+  "Return the pending event of STATE as a plist, or nil."
+  (when (or (a2ui--sse-data state) (a2ui--sse-event state))
+    (prog1 (list :event (or (a2ui--sse-event state) "message")
+                 :data (mapconcat #'identity (nreverse (a2ui--sse-data state)) "\n")
+                 :id (a2ui--sse-id state))
+      (a2ui--sse-reset state))))
+
+(defun a2ui--sse-line (state line)
+  "Handle one complete SSE LINE of STATE.
+Return a plist when the line completes an event."
+  (cond
+   ((equal line "")
+    (a2ui--sse-dispatch state))
+   ((string-prefix-p ":" line)
+    ;; Comment, including the keep-alive pings real servers send.
+    nil)
+   ((string-match "\\`\\([^:]*\\)\\(?::\\(.*\\)\\)?\\'" line)
+    (let ((field (match-string 1 line))
+          (value (or (match-string 2 line) "")))
+      (when (string-prefix-p " " value)
+        (setq value (substring value 1)))
+      (pcase field
+        ("event" (setf (a2ui--sse-event state) value))
+        ("data" (push value (a2ui--sse-data state)))
+        ("id" (setf (a2ui--sse-id state) value))
+        ("retry" nil))
+      nil))))
+
+(defun a2ui-sse-feed (state chunk)
+  "Feed CHUNK into SSE STATE.
+Return the list of events completed by CHUNK."
+  (setf (a2ui--sse-buffer state) (concat (a2ui--sse-buffer state) chunk))
+  (let ((events nil)
+        (done nil))
+    (while (not done)
+      (let ((newline (string-search "\n" (a2ui--sse-buffer state))))
+        (if (null newline)
+            (setq done t)
+          (let ((line (substring (a2ui--sse-buffer state) 0 newline)))
+            (setf (a2ui--sse-buffer state)
+                  (substring (a2ui--sse-buffer state) (1+ newline)))
+            (when (string-suffix-p "\r" line)
+              (setq line (substring line 0 -1)))
+            (let ((event (a2ui--sse-line state line)))
+              (when event (push event events)))))))
+    (nreverse events)))
+
+(defun a2ui-sse-finish (state)
+  "Dispatch any trailing event left in SSE STATE."
+  (let ((trailing (a2ui--sse-buffer state)))
+    (setf (a2ui--sse-buffer state) "")
+    (let ((event (when (and (not (string-blank-p trailing))
+                            (string-match "\\`data: ?\\(.*\\)\\'" trailing))
+                   (push (match-string 1 trailing) (a2ui--sse-data state))
+                   (a2ui--sse-dispatch state))))
+      (append (when event (list event))
+              (let ((pending (a2ui--sse-dispatch state)))
+                (when pending (list pending)))))))
+
+(cl-defstruct (a2ui--jsonl (:constructor a2ui--make-jsonl))
+  (buffer ""))
+
+(defun a2ui-jsonl-feed (state chunk)
+  "Feed CHUNK into JSONL STATE and return parsed JSON objects.
+Every complete line must be a JSON object; blank lines are skipped."
+  (setf (a2ui--jsonl-buffer state) (concat (a2ui--jsonl-buffer state) chunk))
+  (let ((objects nil)
+        (done nil))
+    (while (not done)
+      (let ((newline (string-search "\n" (a2ui--jsonl-buffer state))))
+        (if (null newline)
+            (setq done t)
+          (let ((line (substring (a2ui--jsonl-buffer state) 0 newline)))
+            (setf (a2ui--jsonl-buffer state)
+                  (substring (a2ui--jsonl-buffer state) (1+ newline)))
+            (when (string-suffix-p "\r" line)
+              (setq line (substring line 0 -1)))
+            (unless (string-blank-p line)
+              (push (a2ui-json-parse line) objects))))))
+    (nreverse objects)))
+
 (provide 'a2ui-core)
 ;;; a2ui-core.el ends here

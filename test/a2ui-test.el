@@ -1890,5 +1890,60 @@ put JSON null into the model: `updateDataModel' deletes the key."
         (should-not (get-text-property (point) 'a2ui-node))
         (should (equal (a2ui--node-containing-point surface) "root"))))))
 
+;;; Streaming parsers
+
+(ert-deftest a2ui-sse-single-event ()
+  (let* ((state (a2ui--make-sse))
+         (events (a2ui-sse-feed state "event: message\ndata: {\"a\":1}\n\n")))
+    (should (= (length events) 1))
+    (should (equal (plist-get (car events) :event) "message"))
+    (should (equal (plist-get (car events) :data) "{\"a\":1}"))))
+
+(ert-deftest a2ui-sse-ignores-comments-and-handles-crlf ()
+  (let* ((state (a2ui--make-sse))
+         (events (a2ui-sse-feed state ": ping - 2026\r\ndata: one\r\n\r\ndata: two\r\n\r\n")))
+    (should (= (length events) 2))
+    (should (equal (plist-get (nth 0 events) :data) "one"))
+    (should (equal (plist-get (nth 1 events) :data) "two"))))
+
+(ert-deftest a2ui-sse-multiline-data ()
+  (let* ((state (a2ui--make-sse))
+         (events (a2ui-sse-feed state "data: line1\ndata: line2\n\n")))
+    (should (equal (plist-get (car events) :data) "line1\nline2"))))
+
+(ert-deftest a2ui-sse-survives-any-split ()
+  (let* ((stream ": ping\ndata: a\n\ndata: b\n\n")
+         (expected (a2ui-sse-feed (a2ui--make-sse) stream)))
+    (dotimes (index (1+ (length stream)))
+      (let* ((state (a2ui--make-sse))
+             (events (append (a2ui-sse-feed state (substring stream 0 index))
+                             (a2ui-sse-feed state (substring stream index)))))
+        (should (equal events expected))))
+    ;; one character at a time
+    (let ((state (a2ui--make-sse))
+          (events nil))
+      (dotimes (index (length stream))
+        (setq events (append events (a2ui-sse-feed state (substring stream index (1+ index))))))
+      (should (equal events expected)))))
+
+(ert-deftest a2ui-sse-finish-flushes-trailing-event ()
+  (let* ((state (a2ui--make-sse)))
+    (should-not (a2ui-sse-feed state "data: tail"))
+    (should (equal (plist-get (car (a2ui-sse-finish state)) :data) "tail"))))
+
+(ert-deftest a2ui-jsonl-feed ()
+  (let* ((state (a2ui--make-jsonl))
+         (objects (a2ui-jsonl-feed state "{\"a\":1}\n{\"b\":2}\n")))
+    (should (equal (mapcar #'caar objects) '("a" "b")))))
+
+(ert-deftest a2ui-jsonl-survives-any-split ()
+  (let* ((stream "{\"a\":1}\n{\"b\":[2,3]}\n")
+         (expected (a2ui-jsonl-feed (a2ui--make-jsonl) stream)))
+    (dotimes (index (1+ (length stream)))
+      (let* ((state (a2ui--make-jsonl))
+             (objects (append (a2ui-jsonl-feed state (substring stream 0 index))
+                              (a2ui-jsonl-feed state (substring stream index)))))
+        (should (equal objects expected))))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
