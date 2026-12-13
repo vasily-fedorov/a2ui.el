@@ -27,7 +27,7 @@ process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (190 tests, offline, no process or socket except the one
+# Unit tests (222 tests, offline, no process or socket except the one
 # documented closed-port failure test).
 ./test/run-tests.sh
 

@@ -308,7 +308,7 @@ $ A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh >/tmp/stand4.out 
 $ echo "EXIT=$?"
 EXIT=0
 $ cat /tmp/stand4.out
-applied=1 surfaces=1 root=nil buffer-bytes=268
+applied=1 surfaces=1 root=nil buffer-bytes=291
 $ cat /tmp/stand4.err
 $ ss -ltn | grep 10010 || echo "none"
 none
@@ -344,7 +344,9 @@ script starts its own server on 10010, and that is the run quoted first.)
 `applied=1 surfaces=1` is the pass criterion the check keys its exit status
 on.  **`root=nil` is correct, not a failure.**  `createSurface` for v1.0
 carries `components`; the root slot is only set by the v0.8 `beginRendering`
-form.  The surface still renders (268 bytes).
+form.  The surface still renders (268 bytes of surface); the stand reports
+291 bytes in total, because 23 of those are the agent's prose paragraph
+`\nPlease sign in below.\n` that the agent-text feature now renders.
 
 Cross-version, same code path, no mode switch — a hand-written v0.8 stream
 (`surfaceUpdate` with the nested `{"Text": {...}}` dialect plus
