@@ -2227,5 +2227,17 @@ put JSON null into the model: `updateDataModel' deletes the key."
                  "{\"_meta\":{\"org.a2ui/ui\":\"a2ui://layouts/login\"}}")))
     (should (equal (a2ui-mcp-resource-uri result) "a2ui://layouts/login"))))
 
+(ert-deftest a2ui-mcp-extract-from-contents ()
+  ;; R33: a resources/read result carries the template in `contents'.
+  (let ((result (a2ui-json-parse
+                 "{\"contents\":[{\"uri\":\"a2ui://recipe-card\",\"mimeType\":\"application/a2ui+json\",\"text\":\"[{\\\"version\\\":\\\"v0.9\\\",\\\"createSurface\\\":{\\\"surfaceId\\\":\\\"recipe-card\\\"}}]\"}]}")))
+    (should (= (length (a2ui-mcp-extract-envelopes result)) 1))))
+
+(ert-deftest a2ui-mcp-resource-uri-nested-ui ()
+  ;; R32: the a2ui-over-mcp recipe server sends the link as an object.
+  (let ((result (a2ui-json-parse
+                 "{\"_meta\":{\"ui\":{\"resourceUri\":\"a2ui://recipe-card\",\"mimeType\":\"application/a2ui+json\"}}}")))
+    (should (equal (a2ui-mcp-resource-uri result) "a2ui://recipe-card"))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

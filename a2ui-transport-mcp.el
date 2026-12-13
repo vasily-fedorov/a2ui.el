@@ -78,10 +78,16 @@ empty JSON object parses to nil and must still appear on the wire."
         (a2ui--jget meta a2ui-mcp-legacy-meta-key))))
 
 (defun a2ui-mcp-resource-uri (result)
-  "Return the `a2ui://' resource URI referenced by RESULT, or nil."
-  (let ((meta (a2ui-mcp-a2ui-ui-meta result)))
-    (when (and (stringp meta) (string-prefix-p "a2ui://" meta))
-      meta)))
+  "Return the `a2ui://' resource URI referenced by RESULT, or nil.
+The link is either the metadata value itself or, as the a2ui-over-mcp
+recipe server sends it (R32), an object carrying `resourceUri' next to
+a `mimeType'."
+  (let* ((meta (a2ui-mcp-a2ui-ui-meta result))
+         (uri (if (a2ui--jobject-p meta)
+                  (a2ui--jget meta "resourceUri")
+                meta)))
+    (when (and (stringp uri) (string-prefix-p "a2ui://" uri))
+      uri)))
 
 (defun a2ui--mcp-envelope-p (value)
   "Return non-nil when VALUE looks like an A2UI envelope."
@@ -102,12 +108,17 @@ empty JSON object parses to nil and must still appear on the wire."
     (let ((meta (a2ui-mcp-a2ui-ui-meta result)))
       (setq envelopes
             (append envelopes (a2ui--mcp-envelopes-from-value meta))))
-    ;; 2. resource content blocks tagged with an A2UI MIME type.
-    (dolist (item (append (a2ui--jget result "content") nil))
+    ;; 2. resource blocks tagged with an A2UI MIME type.  A tool
+    ;;    result carries them in `content'; a `resources/read' result
+    ;;    carries the same blocks in `contents' (R33), which is how the
+    ;;    presentation templates arrive.
+    (dolist (item (append (a2ui--jget result "content")
+                          (append (a2ui--jget result "contents") nil)))
       (let* ((resource (a2ui--jget item "resource"))
              (mime (or (a2ui--jget resource "mimeType")
                        (a2ui--jget item "mimeType")))
-             (text (a2ui--jget resource "text")))
+             (text (or (a2ui--jget resource "text")
+                       (a2ui--jget item "text"))))
         (when (and (stringp mime)
                    (member mime (list a2ui-a2a-mime-canonical
                                       a2ui-a2a-mime-legacy))
