@@ -29,7 +29,7 @@ only external process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (288 tests, offline, no process or socket except the one
+# Unit tests (291 tests, offline, no process or socket except the one
 # documented closed-port failure test).  The runner defaults VUI_DIR
 # to /tmp/vui-el.
 ./test/run-tests.sh

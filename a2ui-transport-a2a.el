@@ -574,6 +574,16 @@ The envelopes are those of CONNECTION."
          ((vectorp value) (append value nil))
          ((a2ui--jobject-p value) (list value))
          (t nil))))
+     ;; Service CUSTOM events carry no surface: the agent's progress
+     ;; text, a reset before a restored screen, or a rejected block.
+     ;; They are applied here because their result is not an envelope.
+     ((equal (a2ui--jget payload "type") "CUSTOM")
+      (a2ui-apply-result
+       connection
+       (a2ui-handle-service-event connection
+                                  (a2ui--jget payload "name")
+                                  (a2ui--jget payload "value")))
+      nil)
      ;; AG-UI delivers the measured demo's surfaces as activity
      ;; snapshots, not as CUSTOM events: the envelopes live in
      ;; `content.a2ui_operations'.  A foreign activity type is normal
@@ -607,10 +617,15 @@ The envelopes are those of CONNECTION."
       (let ((thread (a2ui--jget payload "threadId")))
         (when (stringp thread)
           (setf (a2ui--connection-context-id connection) thread)))
+      ;; Progress text belongs to one run; a new turn starts clean.
+      (setf (a2ui--connection-status connection) nil)
       nil)
-     ;; A finished run needs no action; the thread id was captured at
-     ;; RUN_STARTED and surfaces are already applied.
+     ;; A finished run needs no action of its own; the thread id was
+     ;; captured at RUN_STARTED and surfaces are already applied.  The
+     ;; progress text is cleared so the next turn starts clean.
      ((equal (a2ui--jget payload "type") "RUN_FINISHED")
+      (setf (a2ui--connection-status connection) nil)
+      (a2ui-apply-result connection (list :status nil))
       nil)
      ((equal (a2ui--jget payload "type") "RUN_ERROR")
       (a2ui--report-error

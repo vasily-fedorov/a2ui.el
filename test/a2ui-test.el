@@ -3662,6 +3662,43 @@ The process buffers are named \" *a2ui-a2a-out*\" and
     (should (string-match-p "\"userAction\"" body))
     (should (string-match-p "\"save\"" body))))
 
+(ert-deftest a2ui-a2a-custom-reset-drops-surfaces ()
+  ;; `a2ui_reset' tells the renderer to clear the screen before a restore.
+  (let* ((conn (a2ui-test--conn))
+         (a2ui--render-synchronously t)
+         (event (list :data "{\"type\":\"CUSTOM\",\"name\":\"a2ui_reset\",\"value\":{}}")))
+    (a2ui--surface-ensure conn "s" "v1.0")
+    (should (= 1 (hash-table-count (a2ui--connection-surfaces conn))))
+    (should-not (a2ui-a2a-event-envelopes conn event))
+    (should (= 0 (hash-table-count (a2ui--connection-surfaces conn))))
+    (should-not (a2ui--connection-surface-order conn))))
+
+(ert-deftest a2ui-a2a-custom-error-is-reported ()
+  ;; A block the server refused to validate must not vanish.
+  (let* ((conn (a2ui-test--conn))
+         (a2ui--render-synchronously t)
+         (reported nil)
+         (a2ui-on-error-functions
+          (list (lambda (_connection plist) (push plist reported))))
+         (event (list :data "{\"type\":\"CUSTOM\",\"name\":\"a2ui_error\",\"value\":{\"code\":\"SCHEMA_INVALID\",\"message\":\"unknown property\"}}")))
+    (should-not (a2ui-a2a-event-envelopes conn event))
+    (should (equal (plist-get (car reported) :code) "SCHEMA_INVALID"))
+    (should (equal (plist-get (car reported) :message) "unknown property"))
+    (should (eq (plist-get (car reported) :source) 'a2ui))))
+
+(ert-deftest a2ui-a2a-custom-status-sets-the-progress-text ()
+  ;; Progress events have no surface; they become the mode-line text.
+  (let* ((conn (a2ui-test--conn))
+         (a2ui--render-synchronously t)
+         (started (list :data "{\"type\":\"RUN_STARTED\",\"threadId\":\"t-1\"}"))
+         (status (list :data "{\"type\":\"CUSTOM\",\"name\":\"tool_progress\",\"value\":{\"text\":\"ищу поле\"}}"))
+         (finished (list :data "{\"type\":\"RUN_FINISHED\"}")))
+    (a2ui-a2a-event-envelopes conn started)
+    (a2ui-a2a-event-envelopes conn status)
+    (should (equal (a2ui--connection-status conn) "ищу поле"))
+    (a2ui-a2a-event-envelopes conn finished)
+    (should-not (a2ui--connection-status conn))))
+
 (ert-deftest a2ui-a2a-send-envelope-uses-the-agui-body ()
   (let* ((conn (a2ui-test--conn))
          (captured nil))

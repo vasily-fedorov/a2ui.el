@@ -724,6 +724,7 @@ returns nil for static children."
   (state 'connecting)
   (task-id nil)
   (context-id nil)
+  (status nil)
   (mcp nil)
   (log nil)
   (options nil)
@@ -785,6 +786,53 @@ KIND is `received' or `sent' and TEXT is the serialized frame."
     (push (list (float-time) kind text)
           (a2ui--connection-log connection)))
   nil)
+
+(defconst a2ui--service-event-names '("tool_progress" "status" "retry")
+  "AG-UI CUSTOM events that carry progress text, not a surface.")
+
+(defun a2ui--status-text (value)
+  "Return the human-readable text of a service event VALUE.
+Servers differ: some send a bare string, some a `text' field, some
+only the tool name.  Return nil when there is nothing to show."
+  (cond
+   ((stringp value) value)
+   ((a2ui--jobject-p value)
+    (let ((text (or (a2ui--jget value "text")
+                    (a2ui--jget value "message"))))
+      (or (and (stringp text) text)
+          (let ((tool (a2ui--jget value "tool")))
+            (and (stringp tool) tool)))))
+   (t nil)))
+
+(defun a2ui-handle-service-event (connection name value)
+  "Handle a non-envelope CUSTOM event NAME with VALUE on CONNECTION.
+Return a result for `a2ui-apply-result', or nil when NAME is not a
+service event.  `a2ui_reset' drops every surface so a screen restored
+from a checkpoint cannot leave stale components behind; `a2ui_error'
+reports a block the server refused to validate; the rest is progress
+text that belongs in the mode line, not in the buffer."
+  (cond
+   ((equal name "a2ui_reset")
+    (clrhash (a2ui--connection-surfaces connection))
+    (setf (a2ui--connection-surface-order connection) nil)
+    (setf (a2ui--connection-status connection) nil)
+    (list :reset t))
+   ((equal name "a2ui_error")
+    (a2ui--report-error connection
+                        (or (let ((code (a2ui--jget value "code")))
+                              (and (stringp code) code))
+                            "A2UI_ERROR")
+                        (or (let ((text (a2ui--status-text value)))
+                              (and text (format "%s" text)))
+                            "block rejected by the server")
+                        'a2ui)
+    (list :errors t))
+   ((member name a2ui--service-event-names)
+    (let ((text (a2ui--status-text value)))
+      (setf (a2ui--connection-status connection) text)
+      (list :status text)))
+   (t nil)))
+
 
 (defun a2ui--connection-live-p (connection)
   "Return non-nil when CONNECTION can still receive messages."

@@ -87,7 +87,20 @@ Zero flushes on the next redisplay."
   "Major mode for rendering A2UI surfaces."
   (setq-local truncate-lines nil)
   (setq-local line-spacing 0)
+  ;; The agent's progress text moves too often to live in the buffer:
+  ;; redrawing text there would shift the widgets under the user's
+  ;; point while they type.  The mode line carries it instead.
+  (setq-local mode-line-process '(:eval (a2ui--mode-line-status)))
   (visual-line-mode 1))
+
+(defun a2ui--mode-line-status ()
+  "Return the mode-line fragment showing the agent's last status."
+  (let ((status (and (boundp 'a2ui--current-connection)
+                     a2ui--current-connection
+                     (a2ui--connection-status a2ui--current-connection))))
+    (and (stringp status)
+         (not (string-empty-p status))
+         (concat " [" status "]"))))
 
 (defun a2ui--surface-catalogs (surface)
   "Return the catalog names SURFACE may use."
@@ -393,9 +406,13 @@ CONTEXT-PATH is the iterator path of the instance."
             (a2ui--request-redraw)))))
     results))
 
-(defun a2ui--apply-result-now (_result)
+(defun a2ui--apply-result-now (result)
   "Apply RESULT to core state.
-Rendering is driven by surface revisions, so there is no buffer patch."
+Rendering is driven by surface revisions, so there is no buffer patch.
+A service progress text lives in the mode line, not in the buffer, so
+that one result has to refresh it."
+  (when (plist-get result :status)
+    (force-mode-line-update))
   nil)
 
 (defun a2ui--insert-agent-text (connection text)
