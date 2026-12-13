@@ -12,7 +12,7 @@
 
 ;; Native MCP client over stdio or Streamable HTTP.  Performs the
 ;; standard handshake, advertises A2UI capabilities under
-;; `capabilities.experimental.a2ui', calls tools and extracts A2UI
+;; `capabilities.a2ui.clientCapabilities', calls tools and extracts A2UI
 ;; envelopes from tool results.
 
 ;;; Code:
@@ -46,9 +46,15 @@ empty JSON object parses to nil and must still appear on the wire."
   (a2ui-mcp-request
    1 "initialize"
    (list (cons "protocolVersion" a2ui-mcp-default-protocol-version)
+         ;; R35: the MCP A2UI binding reads a client's A2UI capabilities
+         ;; from a top-level `a2ui' entry wrapping `clientCapabilities'
+         ;; (verified against the a2ui-over-mcp recipe server's own
+         ;; check, which looks in `capabilities.model_extra["a2ui"]
+         ;; ["clientCapabilities"]').  Capabilities under `experimental'
+         ;; are invisible to it.
          (cons "capabilities"
-               (list (cons "experimental"
-                           (list (cons "a2ui"
+               (list (cons "a2ui"
+                           (list (cons "clientCapabilities"
                                        (a2ui-get-client-capabilities
                                         (a2ui--connection-version connection)))))))
          (cons "clientInfo"

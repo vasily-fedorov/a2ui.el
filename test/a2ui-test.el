@@ -2201,7 +2201,9 @@ put JSON null into the model: `updateDataModel' deletes the key."
   (let* ((conn (a2ui-test--conn))
          (request (a2ui-mcp-initialize-request conn))
          (capabilities (a2ui--jget (a2ui--jget request "params") "capabilities"))
-         (a2ui (a2ui--jget (a2ui--jget capabilities "experimental") "a2ui")))
+         ;; R35: the binding reads `a2ui.clientCapabilities', not
+         ;; `experimental.a2ui'.
+         (a2ui (a2ui--jget (a2ui--jget capabilities "a2ui") "clientCapabilities")))
     (should (equal (a2ui--jget request "method") "initialize"))
     (should a2ui)
     (should (a2ui--jget a2ui (a2ui--connection-version conn)))
