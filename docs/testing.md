@@ -1,0 +1,148 @@
+# Testing
+
+Three layers, each answering a different question. Unit tests answer
+"does this function do what the plan says"; byte compilation answers
+"will this load without warnings in a clean Emacs"; the live stands
+answer "does a real server render through this client", which is the
+only one that has ever caught the integration defects in this package.
+
+Everything below runs on GNU Emacs 30.1 or newer with the system `curl`
+binary and no third-party Emacs packages.
+
+## Unit tests
+
+```sh
+./test/run-tests.sh              # whole suite
+./test/run-tests.sh "a2ui-mcp-"  # ERT selector: a regexp on test names
+```
+
+The runner is `test/run-tests.sh`; the suite is `test/a2ui-test.el` and
+is entirely offline — it starts no process, binds no port and opens no
+connection. The one deliberate exception is documented under
+"Failure-path test" below: it targets a port with nothing listening, so
+it exercises a failed transfer without needing a service.
+
+**Do not pass `t` as the selector.** `ert-run-tests-batch-and-exit`
+treats its argument as a selector, and the symbol `t` means "every test
+whose name matches the regexp `t`" — which silently drops every test
+without a `t` in its name. The runner's no-argument path passes `t`
+itself and is correct; the hazard is only when typing a selector by hand.
+
+Verify the count two ways, because a stale `.elc` inflates it:
+
+```sh
+./test/run-tests.sh | grep '^Ran'
+grep -c '^(ert-deftest' test/a2ui-test.el
+```
+
+The two numbers must agree. If the suite reports more tests than the
+deftest count, delete `*.elc` in the repository root and in `test/` and
+rerun.
+
+## Byte-compilation gate
+
+```sh
+emacs --batch -Q -L . \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+Exit status 0 with no output is the pass condition: the target is zero
+warnings, not zero errors. Delete the `.elc` files afterwards so the
+test runner always loads source.
+
+## Live stands
+
+`test/e2e/` holds the runnable checks and `docs/e2e-report.md` holds
+what was measured, one row per stand with the command and its output.
+No stand is recorded as passed without that output.
+
+### Stand A — scripted A2A agent (no API key)
+
+An agent that replays a recorded scenario instead of calling a model, so
+it needs no credentials and is deterministic.
+
+```sh
+git clone --depth 1 https://github.com/a2ui-project/a2ui.git /tmp/a2ui-upstream
+cd /tmp/a2ui-upstream && uv sync --package a2ui-e2e-agent
+cd - && A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh
+```
+
+`uv sync --all-packages` does not work on that repository (a workspace
+member fails to resolve); sync the one package. The script exits 2 when
+the venv is missing and 1 when the server does not start, so it is safe
+in CI as a documented skip.
+
+Expected output, and what it means:
+
+```
+applied=1 surfaces=1 root=nil buffer-bytes=268
+```
+
+`applied=1` proves exactly one A2UI envelope was applied even though the
+server sends the same envelope twice (once inside `status.message.parts`,
+once inside `artifact.parts`). `root=nil` is correct for protocol 1.0:
+`createSurface` carries its components directly, and the surface's `root`
+slot is only filled by the v0.8 `beginRendering` form. Do not read
+`root=nil` as a failure.
+
+Set `PORT=…` to move off 10010.
+
+### Stand B — MCP server over stdio
+
+The recipe sample renders a form and then a card, and its action path
+reports an unknown tool as an error rather than failing silently. See
+`test/e2e/mcp-stand.md` for the procedure; the short version:
+
+```sh
+cd /tmp/a2ui-upstream/samples/community/mcp/a2ui-over-mcp-recipe
+uv run --with 'mcp<2' python -m server --transport stdio
+```
+
+Two constraints that cost real debugging time:
+
+- the sample needs `mcp` 1.x; with `mcp` 2.x it dies at import with
+  `'Server' object has no attribute 'list_resources'`;
+- it speaks `stdio` or `sse`, **not** Streamable HTTP, so the live MCP
+  path is stdio. `--transport sse` is a different protocol
+  (`GET /sse` plus `POST /messages/`) and is not what this client speaks.
+
+### Stand C — official example corpus
+
+Every file under `catalogs/basic/{v0_9,v0_9_1,v1}/examples` is a
+**wrapper** object, `{"name": …, "description": …, "messages": […]}`,
+whose `messages` array holds the A2UI envelopes. `a2ui-render-file`
+accepts that wrapper shape directly; if you extract the array yourself,
+feed the array instead. All 131 files render.
+
+## Failure-path test
+
+`a2ui-a2a-send-text` against `http://127.0.0.1:9` (nothing listening) is
+an ERT test. It asserts the failure contract rather than the happy path:
+
+- the connection returns to `ready`, never staying in `busy`;
+- a `TRANSPORT_ERROR` reaches the connection log and `last-error`;
+- no `*a2ui-a2a-*` scratch buffer survives.
+
+The test waits on the state change with a bounded `accept-process-output`
+loop; it does not sleep for a fixed time.
+
+## What the tests do not cover
+
+- **Interactive widget behaviour.** ERT can drive `widget.el` in batch
+  mode, but real typing, mouse use and window resizing are verified by
+  hand. Field state survives a sibling write (see the slider/TextField
+  tests), which is the part that used to break.
+- **The `menu-choice` minibuffer path** needs interactive input and is
+  asserted structurally instead.
+- **Streamable HTTP for MCP.** No server here offers it; the code path is
+  exercised by unit tests over synthesized bodies only.
+- **v0.10.** It does not exist upstream: `specification/versions.json`
+  lists v1.0 (current), v0.9.1, v0.9 and v0.8 (deprecated). The v0.8
+  dialect is covered by a hand-written stream because
+  `catalogs/basic/v0_8` no longer exists.
+- **The ADK `restaurant_finder` stand.** It exits before binding a port
+  without `GEMINI_API_KEY`; `docs/e2e-report.md` records it as SKIP with
+  the message it printed.

@@ -1,4 +1,3 @@
-```markdown
 # a2ui.el — native A2UI client for GNU Emacs
 
 A2UI (Agent-to-User Interface) renders generative interfaces from a JSON
