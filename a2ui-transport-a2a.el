@@ -498,7 +498,11 @@ options so `a2ui-disconnect' and the sentinel can reach it."
 
 (defun a2ui-a2a-send-text (connection text)
   "Send a user TEXT message to the A2A server of CONNECTION."
-  (let ((file (make-temp-file "a2ui_a2a" nil ".json")))
+  (let ((file (make-temp-file "a2ui_a2a" nil ".json"))
+        ;; A prompt in a non-ASCII language is normal; without an
+        ;; explicit coding the write asks Emacs to choose one and signals
+        ;; in batch, so such a prompt never reached the server.
+        (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
       (insert (a2ui-json-serialize
                (if (eq (a2ui-a2a-protocol connection) 'agui)
@@ -515,7 +519,11 @@ options so `a2ui-disconnect' and the sentinel can reach it."
 
 (defun a2ui-a2a-send-envelope (connection envelope)
   "Send an A2UI ENVELOPE, such as a user action, to CONNECTION."
-  (let ((file (make-temp-file "a2ui_a2a" nil ".json")))
+  (let ((file (make-temp-file "a2ui_a2a" nil ".json"))
+        ;; A prompt in a non-ASCII language is normal; without an
+        ;; explicit coding the write asks Emacs to choose one and signals
+        ;; in batch, so such a prompt never reached the server.
+        (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
       (insert (a2ui-json-serialize
                (a2ui-a2a-envelope-request connection envelope))))

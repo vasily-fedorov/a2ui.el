@@ -2797,4 +2797,20 @@ The process buffers are named \" *a2ui-a2a-out*\" and
   (should (a2ui--a2a-meaningful-reply-p
            (a2ui-json-parse "{\"createSurface\":{\"surfaceId\":\"s\"}}"))))
 
+(ert-deftest a2ui-a2a-send-text-handles-non-ascii ()
+  ;; A Cyrillic prompt used to die in the temp-file write, which asked
+  ;; Emacs to choose a coding system.  The escape keeps this file ASCII.
+  (let* ((conn (a2ui-test--conn))
+         (text "\u044f\u0447\u043c\u0435\u043d\u044c, 5 \u0433\u0430")
+         (captured nil))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (let ((coding-system-for-read 'utf-8-unix))
+                   (with-temp-buffer
+                     (insert-file-contents file)
+                     (setq captured (buffer-string))))
+                 nil)))
+      (a2ui-a2a-send-text conn text))
+    (should (string-match-p "\u044f\u0447\u043c\u0435\u043d\u044c" captured))))
+
 (provide 'a2ui-test)

@@ -348,6 +348,9 @@ curl exit is a transport error, not a quiet empty reply."
   (let* ((url (a2ui--mcp-option connection :url nil))
          (file (make-temp-file "a2ui_mcp" nil ".json"))
          (stdout (generate-new-buffer " *a2ui-mcp-out*"))
+         ;; A non-ASCII argument must not make the write ask Emacs for a
+         ;; coding system (it signals in batch).
+         (coding-system-for-write 'utf-8-unix)
          ;; Emacs reports `exit' and then `closed' for one process, so
          ;; the finish must run exactly once.
          (done nil)
