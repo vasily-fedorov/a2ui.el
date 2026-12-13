@@ -33,13 +33,30 @@
 
 (defvar a2ui--widget-state (make-hash-table :test #'equal)
   "Widget-local UI state, such as the active tab.
-Keyed by (BUFFER SURFACE-ID NODE-ID KEY).")
+Keyed by (BUFFER SURFACE-ID GENERATION NODE-ID KEY).  The generation
+scopes the key so a surface recreated after deleteSurface starts
+clean instead of inheriting the old widgets' state.")
 
 (defun a2ui--state-key (surface id key)
   "Return the widget-state key for SURFACE, ID and KEY.
 The buffer scopes the key so two connections reusing a surface id
-cannot share widget state."
-  (list (current-buffer) (a2ui--surface-id surface) id key))
+cannot share widget state, and the surface generation scopes it
+again so the state of a deleted surface never reaches its
+replacement."
+  (list (current-buffer) (a2ui--surface-id surface)
+        (a2ui--surface-generation surface) id key))
+
+(defun a2ui--widget-state-forget (buffer surface-id)
+  "Drop widget state of SURFACE-ID, in every generation, for BUFFER.
+Called by `a2ui--handle-delete-surface'."
+  (let (doomed)
+    (maphash (lambda (key _value)
+               (when (and (eq (nth 0 key) buffer)
+                          (equal (nth 1 key) surface-id))
+                 (push key doomed)))
+             a2ui--widget-state)
+    (dolist (key doomed)
+      (remhash key a2ui--widget-state))))
 
 (defun a2ui--widget-state-prune ()
   "Drop widget state that belongs to dead buffers."

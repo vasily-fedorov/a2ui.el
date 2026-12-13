@@ -513,7 +513,8 @@ returns nil for static children."
   (regions (make-hash-table :test #'equal))
   (rendered (make-hash-table :test #'equal))
   (pending nil)
-  (section nil))
+  (section nil)
+  (generation 0))
 
 (cl-defstruct (a2ui--connection (:constructor a2ui--make-connection))
   "One client connection and everything rendered from it."
@@ -545,6 +546,21 @@ PLIST holds :code, :message and :source.")
 
 (defvar a2ui--current-surface nil
   "Surface being rendered; buffer-local in the UI.")
+
+(defun a2ui--surface-next-generation (connection id)
+  "Return the next generation integer for surface ID on CONNECTION.
+The counter lives in the connection options, so every surface created
+for an id gets its own generation and a recreated surface never
+shares the previous one."
+  (let* ((options (a2ui--connection-options connection))
+         (generations (plist-get options :generations)))
+    (unless (hash-table-p generations)
+      (setq generations (make-hash-table :test #'equal))
+      (setf (a2ui--connection-options connection)
+            (plist-put options :generations generations)))
+    (let ((next (1+ (or (gethash id generations) 0))))
+      (puthash id next generations)
+      next)))
 
 (defun a2ui--report-error (connection code message &optional source)
   "Report CODE and MESSAGE for CONNECTION originating at SOURCE.
@@ -586,6 +602,7 @@ createSurface may still arrive."
       (let ((surface (a2ui--make-surface
                       :id id
                       :pending t
+                      :generation (a2ui--surface-next-generation connection id)
                       :version (or version
                                    (a2ui--connection-version connection)))))
         (puthash id surface (a2ui--connection-surfaces connection))
@@ -680,9 +697,21 @@ CONNECTION is the connection the PAYLOAD arrived on."
           :data-changed changed
           :paths (mapcar #'cadr ops))))
 
+(declare-function a2ui--widget-state-forget "a2ui-widgets" (buffer surface-id))
+
 (defun a2ui--handle-delete-surface (connection payload)
-  "Handle deleteSurface PAYLOAD on CONNECTION."
-  (let ((id (a2ui--jget payload "surfaceId")))
+  "Handle deleteSurface PAYLOAD on CONNECTION.
+Widget state is pruned here, at the one place a surface is deleted,
+so a surface recreated with the same id starts clean."
+  (let ((id (a2ui--jget payload "surfaceId"))
+        (buffer (a2ui--connection-buffer connection)))
+    ;; `a2ui--widget-state' lives in a2ui-widgets.el, which loads after
+    ;; this file; only widgets write state, so a client that never
+    ;; loaded it has nothing to prune.
+    (when (and buffer (buffer-live-p buffer)
+               (fboundp 'a2ui--widget-state-forget))
+      (with-current-buffer buffer
+        (a2ui--widget-state-forget buffer id)))
     (remhash id (a2ui--connection-surfaces connection))
     (setf (a2ui--connection-surface-order connection)
           (seq-remove (lambda (each) (equal each id))

@@ -1136,6 +1136,64 @@ through `a2ui-apply-result', so tests must do both."
                  a2ui--widget-state)
         (should (= left 0))))))
 
+(ert-deftest a2ui-render-surface-state-resets-after-recreate ()
+  "A surface recreated with the same id must not inherit widget state."
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (unwind-protect
+        (progn
+          (setq a2ui--render-synchronously t)
+          (dolist (message
+                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"tab two body\"}]}}"))
+            (a2ui-apply-result
+             conn (a2ui-handle-message conn (a2ui-json-parse message))))
+          (with-current-buffer buffer
+            (let ((first (a2ui--surface-get conn "s")))
+              (a2ui--set-state first "root" "active" 1)
+              (should (= (a2ui--state first "root" "active" 0) 1))
+              ;; Delete and recreate with the same id on the same buffer.
+              (a2ui-apply-result
+               conn (a2ui-handle-message
+                     conn (a2ui-json-parse
+                           "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")))
+              (a2ui-apply-result
+               conn (a2ui-handle-message
+                     conn (a2ui-json-parse
+                           "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")))))
+          (let ((fresh (a2ui--surface-get conn "s")))
+            (should fresh)
+            (with-current-buffer buffer
+              (should (= (a2ui--state fresh "root" "active" 0) 0)))))
+      (kill-buffer buffer))))
+
+(ert-deftest a2ui-render-delete-surface-prunes-widget-state ()
+  "Drop every widget-state entry of the deleted surface."
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (unwind-protect
+        (progn
+          (setq a2ui--render-synchronously t)
+          (dolist (message
+                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"tab two body\"}]}}"))
+            (a2ui-apply-result
+             conn (a2ui-handle-message conn (a2ui-json-parse message))))
+          (with-current-buffer buffer
+            (a2ui--set-state (a2ui--surface-get conn "s") "root" "active" 1)
+            (a2ui-apply-result
+             conn (a2ui-handle-message
+                   conn (a2ui-json-parse
+                         "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")))
+            (let ((left 0))
+              (maphash (lambda (key _value)
+                         (when (and (eq (nth 0 key) buffer)
+                                    (equal (nth 1 key) "s"))
+                           (setq left (1+ left))))
+                       a2ui--widget-state)
+              (should (= left 0)))))
+      (kill-buffer buffer))))
+
 (ert-deftest a2ui-child-refs-returns-only-ids ()
   "A tab array must not leak its {title, child} objects as child refs."
   (let ((node (a2ui--normalize-component
