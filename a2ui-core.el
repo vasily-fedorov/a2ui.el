@@ -27,6 +27,13 @@
   :group 'tools
   :prefix "a2ui-")
 
+(defcustom a2ui-default-version "auto"
+  "Protocol version to use when the server advertises none.
+\"auto\" negotiates from the agent card; otherwise one of \"v0.8\",
+\"v0.9\", \"v0.9.1\" or \"v1.0\"."
+  :type '(choice (const "auto") string)
+  :group 'a2ui)
+
 ;;; JSON representation
 ;;
 ;; Objects are alists with **string** keys, arrays are vectors, null

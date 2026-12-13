@@ -2073,5 +2073,106 @@ put JSON null into the model: `updateDataModel' deletes the key."
     ;; An object where the parts array belongs must not signal.
     (should-not (a2ui-a2a-result-envelopes result))))
 
+;;; A2A transport plumbing
+
+(ert-deftest a2ui-a2a-curl-args ()
+  (let* ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-version conn) "v0.9")
+    (setf (a2ui--connection-url conn) "http://localhost:10010")
+    (let ((args (a2ui-a2a-curl-args conn "/tmp/body.json")))
+      (should (member "-N" args))
+      (should (member "--data-binary" args))
+      (should (member "@/tmp/body.json" args))
+      (should (member "http://localhost:10010" args))
+      (should (member "X-A2A-Extensions: https://a2ui.org/a2a-extension/a2ui/v0.9"
+                      args)))))
+
+(ert-deftest a2ui-a2a-event-envelopes-jsonrpc ()
+  (let* ((conn (a2ui-test--conn))
+         (event (list :event "message"
+                      :data (concat "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                                    "{\"kind\":\"status-update\",\"taskId\":\"t1\",\"contextId\":\"c1\","
+                                    "\"status\":{\"message\":{\"parts\":[{\"kind\":\"data\","
+                                    "\"metadata\":{\"mimeType\":\"application/json+a2ui\"},"
+                                    "\"data\":{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/a\",\"value\":1}}}]}}}}"))))
+    (should (= (length (a2ui-a2a-event-envelopes conn event)) 1))
+    (should (equal (a2ui--connection-task-id conn) "t1"))
+    (should (equal (a2ui--connection-context-id conn) "c1"))))
+
+(ert-deftest a2ui-a2a-event-envelopes-raw-and-agui ()
+  (let ((conn (a2ui-test--conn)))
+    (should (= (length (a2ui-a2a-event-envelopes
+                        conn (list :data "{\"createSurface\":{\"surfaceId\":\"s\"}}")))
+               1))
+    (should (= (length (a2ui-a2a-event-envelopes
+                        conn (list :data "{\"type\":\"CUSTOM\",\"name\":\"a2ui\",\"value\":{\"deleteSurface\":{\"surfaceId\":\"s\"}}}")))
+               1))
+    (should-not (a2ui-a2a-event-envelopes
+                 conn (list :data "{\"type\":\"RUN_STARTED\"}")))))
+
+(ert-deftest a2ui-a2a-event-envelopes-bad-json ()
+  (let* ((conn (a2ui-test--conn))
+         (errors nil)
+         (a2ui-on-error-functions
+          (list (lambda (_conn plist) (push (plist-get plist :code) errors)))))
+    (should-not (a2ui-a2a-event-envelopes conn (list :data "{not json")))
+    (should (equal errors '("PARSE_ERROR")))))
+
+(ert-deftest a2ui-a2a-duplicate-envelopes-applied-once ()
+  ;; A measured real reply repeats the same envelope byte for byte,
+  ;; once in `status.message.parts' and once in `artifact.parts'.
+  (let* ((conn (a2ui-test--conn))
+         (messages 0)
+         (applied 0)
+         (envelope "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+         (event (list :event "message"
+                      :data (concat
+                             "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                             "{\"kind\":\"status-update\",\"status\":{\"message\":"
+                             "{\"parts\":[{\"kind\":\"data\",\"metadata\":"
+                             "{\"mimeType\":\"application/json+a2ui\"},\"data\":"
+                             envelope "}]}},"
+                             "\"artifact\":{\"parts\":[{\"kind\":\"data\",\"metadata\":"
+                             "{\"mimeType\":\"application/json+a2ui\"},\"data\":"
+                             envelope "}]}}}"))))
+    (setf (a2ui--connection-options conn)
+          (list :seen (make-hash-table :test #'equal)))
+    ;; Both copies survive extraction, yet they are distinct objects
+    ;; with no envelope id: only the serialized form can key the table.
+    (let ((copies (a2ui-a2a-event-envelopes conn event)))
+      (should (= (length copies) 2))
+      (should-not (eq (nth 0 copies) (nth 1 copies)))
+      (should (equal (nth 0 copies) (nth 1 copies)))
+      (should (equal (a2ui-json-serialize (nth 0 copies))
+                     (a2ui-json-serialize (nth 1 copies)))))
+    (cl-letf (((symbol-function 'a2ui-handle-message)
+               (lambda (_connection _message _version)
+                 (setq messages (1+ messages))
+                 nil))
+              ((symbol-function 'a2ui-apply-result)
+               (lambda (_connection _result)
+                 (setq applied (1+ applied))
+                 nil)))
+      (a2ui-a2a-handle-event conn event)
+      ;; The same event can also arrive again later in the stream.
+      (a2ui-a2a-handle-event conn event))
+    (should (= messages 1))
+    (should (= applied 1))))
+
+(ert-deftest a2ui-a2a-envelope-request-shape ()
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{}}}"))
+         (request (a2ui-a2a-envelope-request conn envelope)))
+    (should (equal (a2ui--jget request "method") "message/send"))
+    (let* ((parts (a2ui--jget (a2ui--jget (a2ui--jget request "params") "message")
+                              "parts")))
+      (should (equal (a2ui--jget (a2ui--jget (aref parts 0) "metadata") "mimeType")
+                     "application/a2ui+json"))
+      (should (a2ui--jget (aref parts 0) "data")))
+    ;; R26: v0.9 and v1.0 servers read different capability keys.
+    (let* ((metadata (a2ui--jget (a2ui--jget request "params") "metadata")))
+      (should (a2ui--jget metadata "a2uiClientCapabilities"))
+      (should (a2ui--jget metadata "a2uiRendererCapabilities")))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
