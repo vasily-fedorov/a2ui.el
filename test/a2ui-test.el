@@ -10,6 +10,7 @@
 (require 'a2ui-core)
 (require 'a2ui-render)
 (require 'a2ui-widgets)
+(require 'a2ui-transport-a2a)
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -1976,6 +1977,79 @@ put JSON null into the model: `updateDataModel' deletes the key."
              (objects (append (a2ui-jsonl-feed state (substring stream 0 index))
                               (a2ui-jsonl-feed state (substring stream index)))))
         (should (equal objects expected))))))
+
+;;; A2A message layer
+
+(ert-deftest a2ui-a2a-agent-card-url ()
+  (should (equal (a2ui-a2a-agent-card-url "http://localhost:10002")
+                 "http://localhost:10002/.well-known/agent-card.json"))
+  (should (equal (a2ui-a2a-agent-card-url "http://localhost:10002/")
+                 "http://localhost:10002/.well-known/agent-card.json")))
+
+(ert-deftest a2ui-a2a-choose-version ()
+  (let ((card (a2ui-json-parse
+               "{\"capabilities\":{\"extensions\":[{\"uri\":\"https://a2ui.org/a2a-extension/a2ui/v0.8\"},{\"uri\":\"https://a2ui.org/a2a-extension/a2ui/v0.9\"}]}}")))
+    (should (equal (a2ui-a2a-choose-version card) "v0.9"))
+    (should (equal (a2ui-a2a-choose-version card "v0.8") "v0.8")))
+  (should-not (a2ui-a2a-choose-version (a2ui-json-parse "{}"))))
+
+(ert-deftest a2ui-a2a-headers-carry-extension ()
+  (let* ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-version conn) "v0.9")
+    (should (equal (cdr (assoc "X-A2A-Extensions" (a2ui-a2a-headers conn)))
+                   "https://a2ui.org/a2a-extension/a2ui/v0.9"))
+    (should (assoc "Content-Type" (a2ui-a2a-headers conn)))))
+
+(ert-deftest a2ui-a2a-request-shape ()
+  (let* ((conn (a2ui-test--conn))
+         (request nil))
+    (setf (a2ui--connection-version conn) "v0.8")
+    (setq request (a2ui-a2a-request conn "hello"))
+    (should (equal (a2ui--jget request "jsonrpc") "2.0"))
+    (should (equal (a2ui--jget request "method") "message/stream"))
+    (let* ((message (a2ui--jget (a2ui--jget request "params") "message"))
+           (parts (a2ui--jget message "parts")))
+      (should (equal (a2ui--jget (aref parts 0) "text") "hello"))
+      (should (equal (a2ui--jget message "role") "user")))
+    (let* ((params (a2ui--jget request "params"))
+           (metadata (a2ui--jget params "metadata"))
+           (legacy (a2ui--jget metadata "a2uiClientCapabilities"))
+           (current (a2ui--jget metadata "a2uiRendererCapabilities")))
+      ;; Both keys, because v0.9 and v1.0 servers read different ones.
+      (should legacy)
+      (should current)
+      (should (a2ui--jget legacy "v0.8"))
+      (should (a2ui--jget current "v0.8")))))
+
+(ert-deftest a2ui-a2a-part-envelopes-mime ()
+  (let ((part (a2ui-json-parse
+               "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"version\":\"v0.9\",\"createSurface\":{\"surfaceId\":\"s\"}}}")))
+    (should (a2ui-a2ui-part-p part))
+    (should (equal (length (a2ui-a2a-part-envelopes part)) 1)))
+  (let ((part (a2ui-json-parse
+               "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/a2ui+json\"},\"data\":[{\"createSurface\":{\"surfaceId\":\"s\"}}]}")))
+    (should (equal (length (a2ui-a2a-part-envelopes part)) 1))))
+
+(ert-deftest a2ui-a2a-part-envelopes-text-is-ignored ()
+  (let ((part (a2ui-json-parse "{\"kind\":\"text\",\"text\":\"hello\"}")))
+    (should-not (a2ui-a2ui-part-p part))
+    (should-not (a2ui-a2a-part-envelopes part))))
+
+(ert-deftest a2ui-a2a-result-envelopes-status-and-artifact ()
+  (let* ((result (a2ui-json-parse
+                  "{\"kind\":\"status-update\",\"status\":{\"state\":\"working\",\"message\":{\"parts\":[{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/a\",\"value\":1}}}]}}}"))
+         (artifact (a2ui-json-parse
+                    "{\"kind\":\"artifact-update\",\"artifact\":{\"parts\":[{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"deleteSurface\":{\"surfaceId\":\"s\"}}}]}}")))
+    (should (= (length (a2ui-a2a-result-envelopes result)) 1))
+    (should (= (length (a2ui-a2a-result-envelopes artifact)) 1))))
+
+(ert-deftest a2ui-a2a-action-part ()
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse "{\"action\":{\"name\":\"go\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"timestamp\":\"t\",\"context\":{}}}"))
+         (part (a2ui-a2a-action-part conn envelope)))
+    (should (equal (a2ui--jget (a2ui--jget part "metadata") "mimeType")
+                   "application/a2ui+json"))
+    (should (a2ui--jget part "data"))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
