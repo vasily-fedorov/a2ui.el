@@ -20,6 +20,8 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'auth-source)
+(require 'url-parse)
 (require 'a2ui-core)
 (require 'a2ui-render)
 
@@ -38,10 +40,10 @@
   "AG-UI CUSTOM event names that carry A2UI envelopes.")
 
 (defcustom a2ui-authorization-header nil
-  "Value of the `Authorization' header sent to A2A and AG-UI servers.
-Set it to a string such as \"Bearer <token>\".  A connection option
-`:authorization' overrides it, so different servers can use different
-credentials."
+  "Fallback value of the `Authorization' header sent to A2A and AG-UI servers.
+Set it to a string such as \"Bearer <token>\".  It is consulted only
+when neither a connection option nor `auth-source' supplies a secret;
+see `a2ui--authorization' for the full order."
   :type '(choice (const :tag "None" nil) string)
   :group 'a2ui)
 
@@ -88,6 +90,71 @@ supported version wins."
      (t (seq-find (lambda (version) (member version advertised))
                   a2ui-version-priority)))))
 
+(defun a2ui--connection-host-port (connection)
+  "Return the (HOST . PORT) pair of CONNECTION, or nil.
+A URL that does not parse, or carries no host, yields nil: the header
+lookup must never break a send."
+  (let ((url (a2ui--connection-url connection)))
+    (when (and (stringp url) (not (string-empty-p url)))
+      (condition-case nil
+          (let* ((parsed (url-generic-parse-url url))
+                 (host (url-host parsed)))
+            (when (and (stringp host) (not (string-empty-p host)))
+              (cons host (url-port parsed))))
+        (error nil)))))
+
+(defun a2ui--auth-entry-secret (entry)
+  "Return the resolved secret of auth-source ENTRY, or nil.
+ENTRY is normally the plist `auth-source-search' returns, where
+:secret holds either a string or a function; the shorthand pair
+\(:secret . VALUE) is accepted too, since it is a common stub."
+  (let ((secret (condition-case nil
+                    (auth-info-password entry)
+                  (error nil))))
+    (when (and (null secret) (eq (car-safe entry) :secret))
+      (let ((value (cdr entry)))
+        (when (or (stringp value) (functionp value))
+          (setq secret value))))
+    (cond ((functionp secret) (condition-case nil (funcall secret) (error nil)))
+          ((stringp secret) secret)
+          (t nil))))
+
+(defun a2ui--auth-source-secret (connection)
+  "Return the `auth-source' secret for the host and port of CONNECTION.
+Return nil when the URL has no host, when no entry matches, or when
+the lookup fails; nothing is prompted for and no file is written."
+  (let ((host-port (a2ui--connection-host-port connection)))
+    (when host-port
+      (let ((entry (car (condition-case nil
+                            (auth-source-search :host (car host-port)
+                                                :port (cdr host-port)
+                                                :require nil :max 1)
+                          (error nil)))))
+        (when entry (a2ui--auth-entry-secret entry))))))
+
+(defun a2ui--bearer (value)
+  "Return VALUE as an `Authorization' header value, or nil.
+A non-empty string that does not already start with \"Bearer \",
+compared case-insensitively, is prefixed with one."
+  (when (and (stringp value) (not (string-empty-p value)))
+    (if (let ((case-fold-search t))
+          (string-match-p "\\`bearer " value))
+        value
+      (concat "Bearer " value))))
+
+(defun a2ui--authorization (connection)
+  "Return the `Authorization' header value for CONNECTION, or nil.
+The value is resolved in this order, stopping at the first hit: the
+connection option `:authorization', an `auth-source' entry for the
+host and port of the connection URL, then `a2ui-authorization-header'.
+A secret without a leading \"Bearer \" is wrapped in one.  Only
+`a2ui-a2a-headers' uses the result, so the secret never reaches the
+connection log."
+  (a2ui--bearer
+   (or (plist-get (a2ui--connection-options connection) :authorization)
+       (a2ui--auth-source-secret connection)
+       a2ui-authorization-header)))
+
 (defun a2ui-a2a-headers (connection)
   "Return the HTTP headers for CONNECTION.
 `X-A2A-Extensions' is mandatory: without it a server silently falls
@@ -95,11 +162,9 @@ back to a text-only agent."
   (append
    (list (cons "Content-Type" "application/json")
          (cons "Accept" "application/json, text/event-stream"))
-   ;; A hosted endpoint usually wants a bearer token.  The connection
-   ;; option wins, so two servers can use different credentials.
-   (let ((auth (or (plist-get (a2ui--connection-options connection)
-                              :authorization)
-                   a2ui-authorization-header)))
+   ;; A hosted endpoint usually wants a bearer token; see
+   ;; `a2ui--authorization' for where it comes from.
+   (let ((auth (a2ui--authorization connection)))
      (when (and (stringp auth) (> (length auth) 0))
        (list (cons "Authorization" auth))))
    ;; AG-UI has no extension URI; sending one is noise at best.

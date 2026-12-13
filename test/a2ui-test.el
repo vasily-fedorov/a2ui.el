@@ -2862,4 +2862,47 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                                  "crop")
                      text)))))
 
+(ert-deftest a2ui-a2a-authorization-connection-option-wins ()
+  ;; The connection option must win over auth-source, and stopping at
+  ;; the first hit means auth-source is never even consulted.
+  (let ((conn (a2ui-test--conn))
+        (asked 0))
+    (setf (a2ui--connection-url conn) "https://a2ui-demo.tun.memonik.ru/awp")
+    (setf (a2ui--connection-options conn) (list :authorization "Bearer conn"))
+    (cl-letf (((symbol-function 'auth-source-search)
+               (lambda (&rest _) (cl-incf asked) (list (list :secret "tok")))))
+      (should (equal (a2ui--authorization conn) "Bearer conn"))
+      (should (equal (cdr (assoc "Authorization" (a2ui-a2a-headers conn)))
+                     "Bearer conn")))
+    (should (zerop asked))))
+
+(ert-deftest a2ui-a2a-authorization-from-authinfo ()
+  ;; Emacs hands :secret back either as a string or as a function that
+  ;; yields one; both must resolve, and a bare token gains the prefix.
+  (let ((conn (a2ui-test--conn))
+        (a2ui-authorization-header nil))
+    (setf (a2ui--connection-url conn) "https://a2ui-demo.tun.memonik.ru/awp")
+    (setf (a2ui--connection-options conn) nil)
+    (cl-letf (((symbol-function 'auth-source-search)
+               (lambda (&rest _) (list (list :host "h" :secret "t0k")))))
+      (should (equal (a2ui--authorization conn) "Bearer t0k")))
+    ;; A real auth-source entry is a plist whose :secret is a closure;
+    ;; the shorthand dotted pair is accepted too.
+    (dolist (stub (list (list (list :secret (lambda () "t0k")))
+                        (list (cons :secret (lambda () "t0k")))))
+      (cl-letf (((symbol-function 'auth-source-search)
+                 (lambda (&rest _) stub)))
+        (should (equal (a2ui--authorization conn) "Bearer t0k"))
+        (should (equal (cdr (assoc "Authorization" (a2ui-a2a-headers conn)))
+                       "Bearer t0k"))))))
+
+(ert-deftest a2ui-a2a-authorization-absent ()
+  (let ((conn (a2ui-test--conn))
+        (a2ui-authorization-header nil))
+    (setf (a2ui--connection-url conn) "https://a2ui-demo.tun.memonik.ru/awp")
+    (setf (a2ui--connection-options conn) nil)
+    (cl-letf (((symbol-function 'auth-source-search) (lambda (&rest _) nil)))
+      (should-not (a2ui--authorization conn))
+      (should-not (assoc "Authorization" (a2ui-a2a-headers conn))))))
+
 (provide 'a2ui-test)
