@@ -8,6 +8,20 @@ stream.  =a2ui.el= connects Emacs directly to A2UI servers over A2A
 =widget.el=.  No wrapper servers, no external Emacs packages; the only
 external process is =curl=.
 
+* Installation
+
+Clone and put the directory on the load path.  There is no package archive
+entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
+
+#+begin_src sh
+  git clone https://github.com/vasily-fedorov/emacs-a2ui.git ~/src/emacs-a2ui
+#+end_src
+
+#+begin_src elisp
+  (add-to-list 'load-path "~/src/emacs-a2ui")
+  (require 'a2ui)
+#+end_src
+
 * Requirements
 
 - GNU Emacs 30.1 or newer, built with native JSON.  The standard Ubuntu
@@ -132,4 +146,4 @@ measured end-to-end results.
 
 * License
 
-Apache-2.0.
+Apache-2.0; the full text is in =LICENSE=.

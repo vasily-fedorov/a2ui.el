@@ -17,8 +17,10 @@ process is `curl`.
   the `widget.el` fixes the renderer depends on. Do not "make it work on
   29" — that is out of scope.
 - `curl` must be on `PATH`; the transports spawn it.
-- This clone has **no git remote**. Commit locally; never assume a push
-  target exists.
+- `origin` is `https://github.com/vasily-fedorov/emacs-a2ui` and the
+  public branch is `main` (the local branch may be named
+  `a2ui-implementation` and track `origin/main`). Committing locally is
+  fine; pushing publishes immediately, so push only when asked.
 
 ## Commands
 
