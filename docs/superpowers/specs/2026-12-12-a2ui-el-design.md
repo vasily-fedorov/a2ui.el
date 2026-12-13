@@ -22,9 +22,19 @@
 
 ### Вне объёма
 
-- Полный AG-UI run lifecycle (`RUN_STARTED`, `TEXT_MESSAGE_*`, `TOOL_CALL_*`,
-  `STATE_SNAPSHOT`/`STATE_DELTA`, shared state). Поддерживается только доставка A2UI-конвертов
-  через AG-UI `CUSTOM`-события и через голый `data:` SSE.
+- Полный AG-UI run lifecycle. Поддерживается ровно то, что нужно для A2UI: отправка запуска
+  (`threadId`/`runId`/`messages`/`forwardedProps`) и разбор `RUN_STARTED`, `RUN_FINISHED`,
+  `RUN_ERROR` плюс доставка конвертов через `CUSTOM`-события и голый `data:` SSE. События
+  `TEXT_MESSAGE_*`, `TOOL_CALL_*`, `STATE_SNAPSHOT`/`STATE_DELTA` и shared state — вне объёма.
+
+  Поправка по факту приёмки: изначально отправка AG-UI считалась ненужной, и клиент умел только
+  *принимать* `CUSTOM`. На реальном AG-UI-сервере (`POST /awp`) это давало `400` на JSON-RPC и
+  пустой экран, поэтому отправка добавлена в объём (`a2ui-connect-agui`).
+
+- Действия в AG-UI-режиме. Кнопка по-прежнему формирует A2UI-конверт действия, а `message/send`
+  уходит JSON-RPC, то есть на AG-UI-эндпоинт — неверно: там действие должно идти новым запуском
+  либо `forwardedProps`. Формат не подтверждён на живом сервере, поэтому пока не реализовано;
+  в AG-UI-режиме действия не работают, и это известно, а не молчаливо сломано.
 - Воспроизведение медиа (`AudioPlayer`, `Video`), настоящие изображения в терминале.
 - Push-notifications A2A, resubscribe, отмена задач.
 - MCP Apps (`ui://` HTML-острова) — вне объёма, это не A2UI-нативный рендер.
