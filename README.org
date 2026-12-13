@@ -71,6 +71,27 @@ plumbing.
   (a2ui-render-file "~/streams/login.jsonl")
 #+end_src
 
+* Agent text
+
+An agent's prose, the plain text it sends alongside a surface or instead
+of one, is shown in its own section at the end of the buffer, below every
+surface.  Each turn appends a paragraph, so prose from an earlier turn is
+never rewritten; =g= and any other full redraw replay the recorded text
+rather than dropping it.  Blank text inserts nothing, and the prose is
+not a surface: =C-c C-d= still shows only the data model of the surface
+at point.  Over A2A the text parts of a result are concatenated and the
+echoed user prompt in the first status update is skipped; over AG-UI the
+=TEXT_MESSAGE_START= / =TEXT_MESSAGE_CONTENT= / =TEXT_MESSAGE_END=
+events are folded into one paragraph.
+
+#+begin_example
+  ── [order] ──
+    [Size: Small]
+    [Milk: No]
+
+  Your order is ready to review.
+#+end_example
+
 * Authenticating
 
 A bearer token for an A2A or AG-UI endpoint is resolved in this order,

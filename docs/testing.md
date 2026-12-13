@@ -174,6 +174,29 @@ an ERT test. It asserts the failure contract rather than the happy path:
 The test waits on the state change with a bounded `accept-process-output`
 loop; it does not sleep for a fixed time.
 
+## Agent text
+
+The prose an agent sends has its own unit coverage, separate from the
+surface tests. `a2ui-render-agent-text-appended` proves a paragraph lands
+after the surfaces and that a second turn appends rather than rewrites;
+`a2ui-render-agent-text-ignores-blank` proves nil, empty and whitespace
+input leave the buffer untouched; `a2ui-a2a-result-text-extraction`
+proves the A2A text parts are concatenated and the user-role echo is
+skipped; `a2ui-agui-text-message-accumulates` proves the AG-UI
+`TEXT_MESSAGE_CONTENT` deltas fold into one paragraph. The replay that
+`a2ui-render-connection` performs after erasing the buffer has no direct
+test and is exercised by hand.
+
+To see the text itself rather than the stand's one-line summary, run the
+scripted agent (`"$A2UI_UPSTREAM/.venv/bin/python" -m a2ui_e2e_agent
+--port 10010 --format direct_json`) and connect from an interactive Emacs
+with `a2ui-connect-a2a "http://localhost:10010"`. Send the login prompt:
+the scenario opens with "Please sign in below." before the form envelope,
+so that sentence appears below the rendered form, and `g` keeps it.
+
+The text section is buffer text, not a surface, so `C-c C-d` shows only
+the data model of the surface at point and never includes the prose.
+
 ## What the tests do not cover
 
 - **Interactive widget behaviour.** ERT can drive `widget.el` in batch
