@@ -2241,5 +2241,47 @@ put JSON null into the model: `updateDataModel' deletes the key."
                  "{\"_meta\":{\"ui\":{\"resourceUri\":\"a2ui://recipe-card\",\"mimeType\":\"application/a2ui+json\"}}}")))
     (should (equal (a2ui-mcp-resource-uri result) "a2ui://recipe-card"))))
 
+;;; MCP wiring
+
+(defun a2ui-test--mcp-conn ()
+  "Return an MCP connection with pending and seen bookkeeping."
+  (let ((conn (a2ui--make-connection
+               :name "mcp" :kind 'mcp :version "v1.0" :state 'ready
+               :options (list :pending (make-hash-table :test #'equal)
+                              :seen (make-hash-table :test #'equal)))))
+    conn))
+
+(ert-deftest a2ui-mcp-dispatch-calls-pending-callback ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (seen nil)
+         (pending (plist-get (a2ui--connection-options conn) :pending)))
+    (puthash 5 (lambda (result) (setq seen result)) pending)
+    (a2ui-mcp-dispatch conn (a2ui-json-parse
+                             "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"ok\":true}}"))
+    (should (equal (a2ui--jget seen "ok") t))))
+
+(ert-deftest a2ui-mcp-dispatch-routes-tool-result-to-core ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (applied 0))
+    (cl-letf (((symbol-function 'a2ui-apply-result)
+               (lambda (_connection _result) (setq applied (1+ applied)))))
+      (a2ui-mcp-dispatch
+       conn
+       (a2ui-json-parse
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"structuredContent\":{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}}}"))
+      (should (= applied 1)))))
+
+(ert-deftest a2ui-mcp-dispatch-requests-resource-read ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (requested nil))
+    (cl-letf (((symbol-function 'a2ui-mcp-read-resource)
+               (lambda (_connection uri &optional _callback)
+                 (setq requested uri) 10)))
+      (a2ui-mcp-dispatch
+       conn
+       (a2ui-json-parse
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"_meta\":{\"org.a2ui/ui\":\"a2ui://layouts/login\"}}}"))
+      (should (equal requested "a2ui://layouts/login")))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

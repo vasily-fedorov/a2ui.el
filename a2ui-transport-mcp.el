@@ -140,5 +140,263 @@ a `mimeType'."
     (delete-dups envelopes)
     envelopes))
 
+;;;; Wiring
+
+(defun a2ui--mcp-option (connection key &optional default)
+  "Return option KEY of CONNECTION, or DEFAULT."
+  (let ((value (plist-get (a2ui--connection-options connection) key)))
+    (if value value default)))
+
+(defun a2ui--mcp-set-option (connection key value)
+  "Set option KEY of CONNECTION to VALUE."
+  (setf (a2ui--connection-options connection)
+        (plist-put (a2ui--connection-options connection) key value)))
+
+(defun a2ui-mcp-call (connection method params &optional callback)
+  "Send METHOD with PARAMS on CONNECTION and register CALLBACK.
+Return the request id."
+  (let* ((next (1+ (or (a2ui--mcp-option connection :next-id 0))))
+         (id next)
+         (pending (a2ui--mcp-option connection :pending
+                                    (make-hash-table :test #'equal)))
+         (request (a2ui-mcp-request id method params)))
+    (a2ui--mcp-set-option connection :next-id next)
+    (a2ui--mcp-set-option connection :pending pending)
+    (when callback
+      (puthash id callback pending))
+    (funcall (a2ui--mcp-option connection :send
+                               (lambda (_request) nil))
+             request)
+    id))
+
+(defun a2ui-mcp-read-resource (connection uri &optional callback)
+  "Read the MCP resource URI over CONNECTION.
+CALLBACK receives the resource text."
+  (a2ui-mcp-call
+   connection "resources/read"
+   (list (cons "uri" uri))
+   (lambda (result)
+     (let* ((contents (a2ui--jget result "contents"))
+            (first (and (vectorp contents) (> (length contents) 0)
+                        (aref contents 0)))
+            (text (a2ui--jget first "text")))
+       (when callback (funcall callback text))))))
+
+(defun a2ui-mcp-handle-result (connection result)
+  "Render the A2UI envelopes carried by an MCP tool RESULT."
+  (let ((uri (a2ui-mcp-resource-uri result)))
+    (when uri
+      (a2ui-mcp-read-resource
+       connection uri
+       (lambda (text)
+         (let ((parsed (condition-case nil (a2ui-json-parse text) (error nil))))
+           (dolist (envelope (a2ui--mcp-envelopes-from-value parsed))
+             (a2ui-apply-result
+              connection
+              (a2ui-handle-message connection envelope
+                                   (a2ui--connection-version connection)))))))))
+  (dolist (envelope (a2ui-mcp-extract-envelopes result))
+    (a2ui-apply-result
+     connection
+     (a2ui-handle-message connection envelope
+                          (a2ui--connection-version connection)))))
+
+(defun a2ui-mcp-dispatch (connection object)
+  "Handle one JSON-RPC message OBJECT received by CONNECTION."
+  (cond
+   ((null object) nil)
+   ((a2ui--jhas object "error")
+    (a2ui--report-error connection "RPC_ERROR"
+                        (format "%s" (a2ui--jget (a2ui--jget object "error") "message"))
+                        'transport))
+   ((a2ui--jhas object "id")
+    (let* ((id (a2ui--jget object "id"))
+           (result (a2ui--jget object "result"))
+           (pending (a2ui--mcp-option connection :pending nil))
+           (callback (and pending (gethash id pending))))
+      (if callback
+          (progn
+            (remhash id pending)
+            (funcall callback result))
+        ;; Uncorrelated results are tool output meant for the renderer.
+        (a2ui-mcp-handle-result connection result))))
+   ((a2ui--jhas object "method")
+    ;; Server-initiated request or notification.  Nothing to do for
+    ;; the one notification the protocol defines; log the rest.
+    (unless (equal (a2ui--jget object "method") "notifications/a2ui/action")
+      (push (list (float-time) 'notification (a2ui--jget object "method"))
+            (a2ui--connection-log connection)))
+    nil))
+  object)
+
+(defun a2ui-mcp-handle-line (connection line)
+  "Dispatch one LINE of the MCP stream of CONNECTION."
+  (unless (string-blank-p line)
+    (let ((object (condition-case nil (a2ui-json-parse line) (error nil))))
+      (if object
+          (a2ui-mcp-dispatch connection object)
+        (a2ui--report-error connection "PARSE_ERROR"
+                            (format "Bad MCP line: %s" line)
+                            'transport)))))
+
+(defun a2ui--mcp-send-stdio (connection request)
+  "Write REQUEST to the stdio process of CONNECTION."
+  (let ((process (a2ui--mcp-option connection :process nil)))
+    (when (process-live-p process)
+      (process-send-string process (concat (a2ui-json-serialize request) "\n")))))
+
+(defun a2ui--mcp-curl-args (url body-file)
+  "Return curl arguments posting BODY-FILE to the MCP URL."
+  (list "-sS" "--http1.1" "-X" "POST"
+        "-H" "Content-Type: application/json"
+        "-H" "Accept: application/json, text/event-stream"
+        "--data-binary" (concat "@" body-file)
+        url))
+
+(defun a2ui--mcp-buffer-text (buffer)
+  "Return the whole text of BUFFER, or an empty string when it is gone."
+  (if (buffer-live-p buffer)
+      (with-current-buffer buffer (buffer-string))
+    ""))
+
+(defun a2ui--mcp-drain-output (process buffer)
+  "Return the whole output PROCESS wrote into BUFFER (R36).
+Emacs may run a `finished' sentinel before the process's last bytes
+have been inserted into BUFFER, so reading it there can lose the tail
+of a large reply.  Wait until the process is dead, accept whatever the
+pipe still holds, and only then read the buffer; the caller checks
+that the body is whole before parsing it, so a short read is reported
+instead of rendered."
+  (while (process-live-p process)
+    (accept-process-output process 0.1))
+  ;; The status is final now; this moves any bytes left in the pipe.
+  (accept-process-output process 0.05)
+  (a2ui--mcp-buffer-text buffer))
+
+(defun a2ui--mcp-http-valid-p (body)
+  "Return non-nil when BODY looks like a whole response.
+A JSON body is whole when it parses; an SSE body when it ends on a
+complete line.  A body that fails this test was cut short, so it is
+reported instead of parsed into a silent partial result (R36)."
+  (and (> (length body) 0)
+       (if (string-match-p "\\`data:\\|^event:" body)
+           (string-suffix-p "\n" body)
+         (condition-case nil (progn (a2ui-json-parse body) t) (error nil)))))
+
+(defun a2ui--mcp-http-handle (connection body)
+  "Parse the whole BODY of an HTTP response of CONNECTION."
+  (if (string-match-p "\\`data:\\|^event:" body)
+      ;; R34: a one-shot HTTP body can end without the blank line that
+      ;; closes its last event, so flush the parser the same way the
+      ;; A2A sentinel does.
+      (let ((state (a2ui--make-sse)))
+        (dolist (each (append (a2ui-sse-feed state body)
+                              (a2ui-sse-finish state)))
+          (a2ui-mcp-handle-line connection (plist-get each :data))))
+    (dolist (line (split-string body "\n"))
+      (a2ui-mcp-handle-line connection line))))
+
+(defun a2ui--mcp-send-http (connection request)
+  "Send REQUEST to the Streamable HTTP endpoint of CONNECTION."
+  (let* ((url (a2ui--mcp-option connection :url nil))
+         (file (make-temp-file "a2ui_mcp" nil ".json"))
+         (stdout (generate-new-buffer " *a2ui-mcp-out*")))
+    (with-temp-file file
+      (insert (a2ui-json-serialize request)))
+    (make-process
+     :name "a2ui_mcp"
+     :buffer stdout
+     :noquery t
+     :coding 'utf-8-unix
+     :command (append (list "curl") (a2ui--mcp-curl-args url file))
+     :sentinel
+     (lambda (process event)
+       (when (string-match-p "finished" event)
+         (let ((body (a2ui--mcp-drain-output process stdout)))
+           (cond
+            ((zerop (length body)) nil)
+            ((a2ui--mcp-http-valid-p body)
+             (a2ui--mcp-http-handle connection body))
+            (t
+             ;; A truncated body must not be mistaken for a short one.
+             (a2ui--report-error
+              connection "TRUNCATED_RESPONSE"
+              (format "Incomplete HTTP response (%d bytes)" (length body))
+              'transport))))
+         (when (buffer-live-p stdout) (kill-buffer stdout))
+         (when (file-exists-p file) (delete-file file))
+         (a2ui--flush connection))))))
+
+(defun a2ui--mcp-handshake (connection)
+  "Run the MCP handshake on CONNECTION."
+  (a2ui-mcp-call
+   connection "initialize"
+   (a2ui--jget (a2ui-mcp-initialize-request connection) "params")
+   (lambda (result)
+     (let ((version (a2ui--jget result "protocolVersion")))
+       (when (stringp version)
+         (a2ui--mcp-set-option connection :protocol-version version)))
+     (funcall (a2ui--mcp-option connection :send (lambda (_request) nil))
+              (a2ui-mcp-initialized-notification))
+     (a2ui-mcp-call
+      connection "tools/list" (a2ui-json-parse "{}")
+      (lambda (tools)
+        (a2ui--mcp-set-option connection :tools tools))))))
+
+(defun a2ui--mcp-start-stdio (connection command)
+  "Start COMMAND as a stdio MCP server for CONNECTION."
+  (let* ((stderr (generate-new-buffer " *a2ui-mcp-err*"))
+         (process
+          (make-process
+           :name "a2ui-mcp"
+           :command command
+           :connection-type 'pipe
+           :coding 'utf-8-unix
+           :noquery t
+           :stderr stderr
+           :filter
+           (lambda (_process chunk)
+             (unless (a2ui--mcp-option connection :jsonl nil)
+               (a2ui--mcp-set-option connection :jsonl (a2ui--make-jsonl)))
+             (dolist (object (a2ui-jsonl-feed
+                              (a2ui--mcp-option connection :jsonl) chunk))
+               (a2ui-mcp-dispatch connection object))))))
+    (a2ui--mcp-set-option connection :process process)
+    (a2ui--mcp-set-option connection :send
+                          (lambda (request)
+                            (a2ui--mcp-send-stdio connection request)))
+    process))
+
+(defun a2ui-mcp-connect (command-or-url &optional name)
+  "Connect to an MCP server and return the connection.
+COMMAND-OR-URL is a list (program and arguments) for a stdio server
+or a URL string for a Streamable HTTP server."
+  (let ((connection (a2ui--make-connection
+                     :name (or name "mcp")
+                     :kind 'mcp
+                     :version (or (a2ui-normalize-version a2ui-default-version)
+                                  "v1.0")
+                     :state 'connecting
+                     :options (list :pending (make-hash-table :test #'equal)
+                                    :seen (make-hash-table :test #'equal)
+                                    :next-id 0))))
+    (if (stringp command-or-url)
+        (progn
+          (a2ui--mcp-set-option connection :url command-or-url)
+          (a2ui--mcp-set-option connection :send
+                                (lambda (request)
+                                  (a2ui--mcp-send-http connection request))))
+      (a2ui--mcp-start-stdio connection command-or-url))
+    (setf (a2ui--connection-send connection)
+          (lambda (envelope &optional _meta)
+            (a2ui-mcp-call connection "tools/call"
+                           (list (cons "name" (a2ui--mcp-option
+                                               connection :tool "a2ui_render"))
+                                 (cons "arguments" envelope)))))
+    (a2ui--buffer-create connection)
+    (a2ui--mcp-handshake connection)
+    (setf (a2ui--connection-state connection) 'ready)
+    connection))
+
 (provide 'a2ui-transport-mcp)
 ;;; a2ui-transport-mcp.el ends here
