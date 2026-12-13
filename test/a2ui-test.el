@@ -1605,20 +1605,34 @@ through `a2ui-apply-result', so tests must do both."
   ;; placeholder: an Icon with a null name printed "icon: ", and an
   ;; Image never fell back to its url.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":null},{\"id\":\"img\",\"component\":\"Image\",\"description\":null,\"url\":\"http://x/y.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":null},{\"id\":\"v\",\"component\":\"Video\",\"url\":null},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"))
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"desc\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":null},{\"id\":\"img\",\"component\":\"Image\",\"description\":null,\"url\":\"http://x/y.png\"},{\"id\":\"desc\",\"component\":\"Image\",\"description\":\"A chart\",\"url\":\"http://x/z.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":null},{\"id\":\"v\",\"component\":\"Video\",\"url\":null},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
-      (should (string-match-p "icon: ?" (buffer-string)))
-      (should (string-match-p "image: http://x/y.png" (buffer-string)))
-      (should (string-match-p "audio: ?" (buffer-string)))
-      (should (string-match-p "video: ?" (buffer-string)))
-      (should (string-match-p "«?»" (buffer-string)))
+      ;; Literal searches: a regexp "icon: ?" would match "icon: "
+      ;; with or without the placeholder, because `?' is a quantifier.
+      (goto-char (point-min))
+      (should (search-forward "icon: ?" nil t))
+      (goto-char (point-min))
+      (should (search-forward "audio: ?" nil t))
+      (goto-char (point-min))
+      (should (search-forward "video: ?" nil t))
+      (goto-char (point-min))
+      (should (search-forward "«?»" nil t))
+      (should (string-match-p
+               (concat "image: "
+                       (regexp-quote "http://x/y.png"))
+               (buffer-string)))
+      ;; A real description still wins over the url: the label shows the
+      ;; description and only the tooltip carries the url.
+      (goto-char (point-min))
+      (should (search-forward "image: A chart" nil t))
+      (should (equal (get-text-property (1- (point)) 'help-echo)
+                     "http://x/z.png"))
       ;; The tooltip must not degrade to an empty string either.
       (goto-char (point-min))
       (search-forward "image: ")
       (should (equal (get-text-property (1- (point)) 'help-echo)
                      "http://x/y.png"))
-      ;; A real description still wins over the url.
       (goto-char (point-min))
       (search-forward "icon: ?")
       (should (equal (get-text-property (1- (point)) 'a2ui-node) "i")))))
@@ -1637,6 +1651,114 @@ through `a2ui-apply-result', so tests must do both."
       (search-forward "\"a\"")
       (should (eq (get-text-property (1- (point)) 'face)
                   'font-lock-string-face)))))
+
+;;; Carry-forward fixes from the Task 12 fix round
+
+(defun a2ui-test--render-v10-inline (data-model-json components-json)
+  "Render a v1.0 surface with inline DATA-MODEL-JSON and COMPONENTS-JSON.
+The inline `dataModel' of `createSurface' is the only path that can
+put JSON null into the model: `updateDataModel' deletes the key."
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply
+     conn (format "{\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"dataModel\":%s}}"
+                  data-model-json))
+    (a2ui-test--apply
+     conn (format "{\"version\":\"v1.0\",\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
+                  components-json))
+    (list conn buffer (a2ui--surface-get conn "s"))))
+
+(ert-deftest a2ui-widget-checkbox-uncheck-writes-json-false ()
+  ;; A nil value serializes to {} rather than false, so an unchecked
+  ;; box must write the `a2ui--false' sentinel.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CheckBox\",\"label\":\"Agree\",\"value\":{\"path\":\"/agree\"}}]"
+                  "{\"agree\":true}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((box (a2ui-test--find-widget
+                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
+        (should box)
+        (should (eq (widget-value box) t))
+        (widget-apply-action box)
+        (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree")
+                    a2ui--false))
+        (should (equal (a2ui-json-serialize (a2ui--surface-data surface))
+                       "{\"agree\":false}"))))))
+
+(ert-deftest a2ui-widget-checkbox-null-renders-unchecked ()
+  ;; JSON null is a value, not truth: `(and value ...)' checked the box
+  ;; for `:null', 0, "" and "false" alike.
+  (let* ((result (a2ui-test--render-v10-inline
+                  "{\"agree\":null}"
+                  "[{\"id\":\"root\",\"component\":\"CheckBox\",\"label\":\"Agree\",\"value\":{\"path\":\"/agree\"}}]"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree")
+                  a2ui--null))
+      (let ((box (a2ui-test--find-widget
+                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
+        (should box)
+        (should-not (widget-value box))
+        (should (string-match-p "\\[ \\] Agree" (buffer-string)))))))
+
+(ert-deftest a2ui-widget-choice-picker-null-falls-back-to-first ()
+  ;; `menu-choice' reports a value it cannot find in :args as
+  ;; "invalid", so a null selection must resolve to the first option.
+  (let* ((result (a2ui-test--render-v10-inline
+                  "{\"pick\":null}"
+                  "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"value\":{\"path\":\"/pick\"},\"options\":[{\"label\":\"A\",\"value\":\"a\"},{\"label\":\"B\",\"value\":\"b\"}]}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "choice: A" (buffer-string)))
+      (should-not (string-match-p "invalid" (buffer-string)))
+      (let ((menu (a2ui-test--find-widget
+                   (lambda (widget) (eq (widget-type widget) 'menu-choice)))))
+        (should menu)
+        (should (equal (widget-value menu) "a"))))))
+
+(ert-deftest a2ui-widget-slider-repaints-readout-at-point ()
+  ;; The Slider draws its state as text, so the node containing point
+  ;; must be repainted even though `a2ui--write-path' normally skips it
+  ;; to protect a field being edited.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"sl\"]},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"volume\":5}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      ;; Two presses must show both increments: 5 -> 6 -> 7, not 6/10
+      ;; twice, which is what a stale readout would show.
+      (dolist (expected '(6 7))
+        (goto-char (point-min))
+        (search-forward "Volume: ")
+        ;; Point is inside the Slider's own node, which is the case
+        ;; TAB/RET leaves behind.
+        (should (equal (get-text-property (1- (point)) 'a2ui-node) "sl"))
+        (widget-apply-action
+         (a2ui-test--find-widget
+          (lambda (widget)
+            (and (eq (widget-type widget) 'push-button)
+                 (equal (widget-get widget :tag) "+")))))
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume")
+                   expected))
+        (should (string-match-p
+                 (regexp-quote (format "[−] %d/10 [+]" expected))
+                 (substring-no-properties (buffer-string))))))))
+
+(ert-deftest a2ui-widget-slider-readout-is-clamped ()
+  ;; A model value outside the range reads as the clamped bound, not
+  ;; as the raw number.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "{\"volume\":99}"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "10/10" (buffer-string)))
+      (should-not (string-match-p "99/10" (buffer-string))))))
 
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here

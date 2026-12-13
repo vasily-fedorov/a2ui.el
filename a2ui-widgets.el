@@ -362,7 +362,10 @@ attempt when Emacs cannot load a grammar, and modes such as
 `python-mode' message about guessed indentation, both of which would
 reach the user on every render.  A mode that cannot be activated
 leaves the buffer unhighlighted rather than breaking the render."
-  (and (fboundp mode)
+  ;; `fboundp' signals a `wrong-type-argument' on a non-symbol, and a
+  ;; guessed mode is data from the server.
+  (and (symbolp mode)
+       (fboundp mode)
        (condition-case nil
            (let ((inhibit-message t)
                  ;; `message' logs even when it does not echo, and the
@@ -476,15 +479,14 @@ A bare label separator in front of a field reads as an empty label."
   (when-let ((label (a2ui--text node "label" context surface)))
     (a2ui--insert-chrome (concat label ": "))))
 
-(defun a2ui--write-path (path value surface)
+(defun a2ui--write-path (path value surface &optional force)
   "Write VALUE at PATH in SURFACE and redraw bound nodes.
-The node containing point is never redrawn: `:notify' fires on every
-keystroke, and rebuilding the field being edited would move point to
-the end of the fresh widget and destroy the edit in progress.  Other
-bound nodes are patched, whose delete-and-reinsert ends with point
-past the patch, so point is carried across that too."
+The node containing point is skipped unless FORCE is non-nil: a
+field's `:notify' fires on every keystroke, so rebuilding the field
+being edited would move point to the end of the fresh widget.  An
+action widget that renders its own state must pass FORCE."
   (when (and path (a2ui-set-data-value path value surface))
-    (let ((active (get-text-property (point) 'a2ui-node))
+    (let ((active (and (not force) (get-text-property (point) 'a2ui-node)))
           (mark (copy-marker (point))))
       (unwind-protect
           (dolist (id (a2ui-bindings-referencing surface path))
@@ -509,11 +511,12 @@ past the patch, so point is carried across that too."
                               (let ((a2ui--current-surface surface)
                                     (a2ui--current-connection
                                      a2ui--current-connection))
-                                (a2ui-dispatch-action target-id
-                                                      (or (car action) "click")
-                                                      ;; The raw context, not
-                                                      ;; the IR (:raw ...) form.
-                                                      (cdr action))))))))
+                                 (a2ui-dispatch-action target-id
+                                                       (or (car action) "click")
+                                                       ;; The raw context, not
+                                                       ;; the IR (:raw ...) form.
+                                                       (cdr action))))))
+     nil))
 
 (a2ui-register-component
  "TextField"
@@ -544,7 +547,8 @@ past the patch, so point is carried across that too."
                                      (a2ui--text node "label" context surface))
                       :notify (lambda (widget &rest _)
                                 (a2ui--write-path path (widget-value widget)
-                                                  surface)))))))
+                                                  surface))))
+      nil)))
 
 (a2ui-register-component
  "CheckBox"
@@ -552,27 +556,49 @@ past the patch, so point is carried across that too."
    (let* ((path (a2ui--bound-path node "value"))
           (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface)))
      (widget-create 'checkbox
-                    :value (and value (not (eq value a2ui--false)))
+                    ;; Only JSON true checks the box: `:null', 0, "" and
+                    ;; "false" are all values a server can send and none
+                    ;; of them means "checked".
+                    :value (eq value t)
                     ;; The toggle redraws the glyph, which sits next to
                     ;; read-only chrome, so it must ignore read-only text.
                     :action
                     (lambda (widget &rest _)
                       (let ((inhibit-read-only t))
-                        (widget-value-set widget (not (widget-value widget)))
-                        (a2ui--write-path path (widget-value widget) surface))))
+                        (widget-value-set widget
+                                          (not (widget-value widget)))
+                        ;; A nil value would serialize as {}, so an
+                        ;; unchecked box writes the JSON false sentinel.
+                        (a2ui--write-path path
+                                          (if (widget-value widget)
+                                              t
+                                            a2ui--false)
+                                          surface))))
      (insert " ")
-     (a2ui--insert-chrome (or (a2ui--text node "label" context surface) "")))))
+     (a2ui--insert-chrome (or (a2ui--text node "label" context surface) ""))
+     nil)))
+
+(defun a2ui--option-label (item context surface)
+  "Return the visible label for option ITEM.
+A null or empty resolved label counts as absent, so it falls through
+to the value and then to a placeholder instead of rendering `:null'
+or an invisible tag."
+  (let* ((label (a2ui-resolve-value (a2ui--jget item "label")
+                                    context surface))
+         (label (if (and (stringp label) (not (string-empty-p label)))
+                    label
+                  nil))
+         (value (a2ui-resolve-value (a2ui--jget item "value")
+                                    context surface))
+         (value (if (stringp value) value nil)))
+    (or label value "?")))
 
 (defun a2ui--options (node context surface)
   "Return the option list of NODE as a list of (LABEL . VALUE)."
   (let ((raw (a2ui--unwrap-raw (a2ui--node-prop node "options"))))
     (when (vectorp raw)
       (mapcar (lambda (item)
-                (cons (or (a2ui-resolve-value (a2ui--jget item "label")
-                                              context surface)
-                          (a2ui-resolve-value (a2ui--jget item "value")
-                                              context surface)
-                          "?")
+                (cons (a2ui--option-label item context surface)
                       (a2ui-resolve-value (a2ui--jget item "value")
                                           context surface)))
               (append raw nil)))))
@@ -619,16 +645,24 @@ past the patch, so point is carried across that too."
            (insert " ")
            (a2ui--insert-chrome (format "%s" (car option)))
            (a2ui--newline-indent))
-       (let ((label (a2ui--text node "label" context surface)))
+       (let* ((label (a2ui--text node "label" context surface))
+              (resolved (a2ui-resolve-value (a2ui--node-prop node "value")
+                                            context surface))
+              ;; A model value that is not one of the options, JSON null
+              ;; among them, makes `menu-choice' report the widget as
+              ;; "invalid"; fall back to the first option instead.
+              (current (if (seq-find (lambda (option)
+                                       (equal (cdr option) resolved))
+                                     options)
+                           resolved
+                         (cdr (car options)))))
          (widget-create 'menu-choice
                         :tag (or label "choice")
                         ;; The tag is what carries the button overlay:
                         ;; a menu rendered as a bare "%v" has no button
                         ;; and cannot be tabbed to or clicked.
                         :format "%[%t%]: %v"
-                        :value (or (a2ui-resolve-value
-                                    (a2ui--node-prop node "value") context surface)
-                                   (cdr (car options)))
+                        :value current
                         ;; `item' takes :tag and :value; passing the
                         ;; label positionally yields "invalid".
                         :args (mapcar (lambda (option)
@@ -637,7 +671,8 @@ past the patch, so point is carried across that too."
                                       options)
                         :notify (lambda (widget &rest _)
                                   (a2ui--write-path path (widget-value widget)
-                                                    surface))))))))
+                                                    surface))))
+       nil))))
 
 (a2ui-register-component
  "MultipleChoice"
@@ -674,9 +709,15 @@ past the patch, so point is carried across that too."
                                                 (funcall clamp
                                                          (- (funcall live)
                                                             step))
-                                                surface)))
+                                                surface t)
+                              ;; FORCE repaints this node, because the
+                              ;; readout is the only visible state.
+                              (let ((inhibit-read-only t))
+                                (a2ui--patch-node surface (a2ui--node-id node)))))
      (a2ui--insert-chrome
-      (format " %s/%s " (funcall live) maximum) 'face 'a2ui-muted)
+      (format " %s/%s " (funcall clamp (funcall live))
+              (max minimum maximum))
+      'face 'a2ui-muted)
      (widget-create 'push-button
                     :tag "+"
                     :help-echo "Increase"
@@ -685,7 +726,10 @@ past the patch, so point is carried across that too."
                                                 (funcall clamp
                                                          (+ (funcall live)
                                                             step))
-                                                surface))))))
+                                                surface t)
+                              (let ((inhibit-read-only t))
+                                (a2ui--patch-node surface (a2ui--node-id node)))))
+     nil)))
 
 (a2ui-register-component
  "DateTimeInput"
@@ -722,13 +766,16 @@ past the patch, so point is carried across that too."
                     :help-echo hint
                     :valid-regexp pattern
                     :error "Invalid date or time"
-                    ;; `:valid-regexp' only guards activation, so a
-                    ;; half-typed date would otherwise reach the model
-                    ;; on every keystroke.
+                    ;; The `:notify' guard below is what rejects bad
+                    ;; input: `:valid-regexp' never fires for a field
+                    ;; that is merely edited and not activated, so RET
+                    ;; on a half-typed date leaves the model untouched
+                    ;; without any message either.
                     :notify (lambda (widget &rest _)
                               (let ((text (widget-value widget)))
                                 (when (string-match-p pattern text)
-                                  (a2ui--write-path path text surface))))))))
+                                  (a2ui--write-path path text surface)))))
+      nil)))
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here
