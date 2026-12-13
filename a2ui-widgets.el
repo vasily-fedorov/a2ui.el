@@ -10,10 +10,11 @@
 
 ;;; Commentary:
 
-;; The standard A2UI catalog on top of `widget.el' and text
-;; properties.  The `a2ui-extensions' catalog (Badge, Progress,
-;; CodeBlock) is not here: those components arrive with the display
-;; catalog.
+;; The standard A2UI catalog and the `a2ui-extensions' catalog on top
+;; of `widget.el' and text properties.  Display components (Text,
+;; Icon, Image, AudioPlayer, Video) belong to the standard catalog;
+;; Badge, Progress and CodeBlock are extensions registered under
+;; `a2ui-catalog-extensions' and deliberately carry no schema.
 
 ;;; Code:
 
@@ -206,6 +207,188 @@ with their own iterator path so relative bindings resolve."
            (a2ui--render-node a2ui--current-connection surface content
                               context))))
      nil)))
+
+;;;; Display
+
+(defconst a2ui--heading-faces
+  '((1 . a2ui-h1) (2 . a2ui-h2) (3 . a2ui-h3) (4 . a2ui-h4) (5 . a2ui-h5))
+  "Face per Markdown heading level.")
+
+(defconst a2ui--variant-faces
+  '(("h1" . a2ui-h1) ("h2" . a2ui-h2) ("h3" . a2ui-h3)
+    ("h4" . a2ui-h4) ("h5" . a2ui-h5)
+    ("caption" . a2ui-caption) ("code" . a2ui-code) ("body" . a2ui-body))
+  "Face per A2UI text variant or usage hint.")
+
+(defun a2ui--insert-text-content (text face)
+  "Insert TEXT with FACE.
+A leading Markdown heading marker wins over FACE, because agents
+routinely emit \"### Title\" without setting a variant."
+  (if (and (stringp text)
+           (string-match "\\`\\(#\\{1,6\\}\\)[ \t]+\\(.+\\)\\'" text))
+      (let* ((level (min 5 (length (match-string 1 text))))
+             (body (match-string 2 text)))
+        (a2ui--insert-chrome
+         body 'face (cdr (assoc level a2ui--heading-faces))))
+    (a2ui--insert-chrome (or text "") 'face face)))
+
+(a2ui-register-component
+ "Text"
+ (lambda (node context surface)
+   (let* ((text (a2ui--string node "text" context surface))
+          ;; `a2ui--string' maps a JSON null to "", so an explicit
+          ;; null variant must still fall through to the v0.8 hint.
+          (hint (let ((variant (a2ui--string node "variant" context surface)))
+                  (if (and variant (not (string-empty-p variant)))
+                      variant
+                    (a2ui--string node "usageHint" context surface))))
+          (face (or (cdr (assoc hint a2ui--variant-faces)) 'a2ui-body)))
+     (a2ui--insert-text-content text face))))
+
+(a2ui-register-component
+ "Icon"
+ (lambda (node context surface)
+   (a2ui--insert-chrome
+    (format "icon: %s" (or (a2ui--string node "name" context surface) "?"))
+    'face 'a2ui-muted)))
+
+(a2ui-register-component
+ "Image"
+ (lambda (node context surface)
+   (a2ui--insert-chrome
+    (format "image: %s"
+            (or (a2ui--string node "description" context surface)
+                (a2ui--string node "alt" context surface)
+                (a2ui--string node "url" context surface)
+                "?"))
+    'face 'a2ui-muted
+    'help-echo (a2ui--string node "url" context surface))))
+
+(a2ui-register-component
+ "AudioPlayer"
+ (lambda (node context surface)
+   (a2ui--insert-chrome
+    (format "audio: %s" (or (a2ui--string node "url" context surface) "?"))
+    'face 'a2ui-muted)))
+
+(a2ui-register-component
+ "Video"
+ (lambda (node context surface)
+   (a2ui--insert-chrome
+    (format "video: %s" (or (a2ui--string node "url" context surface) "?"))
+    'face 'a2ui-muted)))
+
+;;;; Extensions catalog
+;;
+;; These names are not part of the A2UI standard catalog.  They are
+;; registered under `a2ui-catalog-extensions' and advertised to the
+;; server only through inline catalogs.
+
+(a2ui-register-component
+ "Badge"
+ (lambda (node context surface)
+   (a2ui--insert-chrome
+    (format " «%s» " (or (a2ui--string node "text" context surface) ""))
+    'face 'a2ui-badge))
+ :catalog a2ui-catalog-extensions)
+
+(defconst a2ui--progress-width 20
+  "Number of cells in a rendered progress bar.")
+
+(defun a2ui--progress-state (value max)
+  "Return (FILLED . PERCENT) for VALUE out of MAX.
+MAX of zero or less yields an empty bar and 0 percent instead of a
+division error, and FILLED stays within 0..`a2ui--progress-width'."
+  (let* ((value (if (numberp value) value 0))
+         (ratio (if (and (numberp max) (> max 0)) (/ (float value) max) 0))
+         (clamped (max 0 (min 1 ratio))))
+    (cons (round (* a2ui--progress-width clamped))
+          (round (* 100 clamped)))))
+
+(a2ui-register-component
+ "Progress"
+ (lambda (node context surface)
+   (let* ((state (a2ui--progress-state
+                  (a2ui--value node "value" context surface)
+                  ;; A JSON null means "not supplied", so it falls back
+                  ;; to the full bar just like a missing property.  An
+                  ;; explicit 0 is kept and renders empty.
+                  (let ((max (a2ui--value node "maxValue" context surface)))
+                    (if (numberp max) max 100))))
+          (filled (car state))
+          (percent (cdr state)))
+     (a2ui--insert-chrome "[" 'face 'a2ui-muted)
+     (a2ui--insert-chrome (make-string filled ?█)
+                          'face 'a2ui-progress-filled)
+     (a2ui--insert-chrome
+      (make-string (- a2ui--progress-width filled) ?░)
+      'face 'a2ui-progress-empty)
+     (a2ui--insert-chrome "]" 'face 'a2ui-muted)
+     (a2ui--insert-chrome (format " %d%%" percent) 'face 'a2ui-muted)))
+ :catalog a2ui-catalog-extensions)
+
+(defun a2ui--guess-mode (language)
+  "Return the major mode symbol for LANGUAGE, or `fundamental-mode'."
+  (pcase (downcase (or language ""))
+    ((or "elisp" "emacs-lisp" "lisp") 'emacs-lisp-mode)
+    ((or "python" "py") 'python-mode)
+    ((or "js" "javascript" "node") 'js-mode)
+    ((or "ts" "typescript") 'typescript-ts-mode)
+    ((or "json") 'json-mode)
+    ((or "sh" "bash" "shell") 'sh-mode)
+    ((or "c") 'c-mode)
+    ((or "html") 'html-mode)
+    ((or "css") 'css-mode)
+    (_ 'fundamental-mode)))
+
+(defun a2ui--highlight-code (code language)
+  "Return CODE highlighted in the major mode guessed from LANGUAGE.
+Font-lock runs in a temporary buffer, so the faces are carried back
+as text properties.  A mode that is not loaded is skipped instead of
+signalled."
+  (let ((mode (a2ui--guess-mode language)))
+    (with-temp-buffer
+      (insert code)
+      (when (fboundp mode)
+        (delay-mode-hooks (funcall mode))
+        (setq-local font-lock-mode nil)
+        (font-lock-ensure))
+      (buffer-substring (point-min) (point-max)))))
+
+(defun a2ui--insert-code-line (line)
+  "Insert code LINE as chrome, keeping the face of every run.
+Runs without a font-lock face default to `a2ui-code'."
+  (let ((position 0)
+        (length (length line)))
+    (while (< position length)
+      (let* ((next (next-single-property-change position 'face line length))
+             (face (or (get-text-property position 'face line) 'a2ui-code)))
+        (a2ui--insert-chrome (substring-no-properties line position next)
+                             'face face)
+        (setq position next)))))
+
+(a2ui-register-component
+ "CodeBlock"
+ (lambda (node context surface)
+   (let* ((code (or (a2ui--string node "code" context surface)
+                    (a2ui--string node "text" context surface)
+                    ""))
+          (code (replace-regexp-in-string "\n+\\'" "" code))
+          (language (a2ui--string node "language" context surface))
+          (lines (split-string (a2ui--highlight-code code language) "\n"))
+          (pad (make-string a2ui-indent-step ?\s)))
+     ;; The first line starts where the container already indented to;
+     ;; every continuation is re-indented by `a2ui--newline-indent', so
+     ;; both get the same extra step and the block lines up.
+     (unless (string-empty-p code)
+       (dotimes (index (length lines))
+         (let ((line (nth index lines)))
+           (unless (= index 0)
+             (a2ui--newline-indent))
+           (unless (string-empty-p line)
+             (a2ui--insert-chrome pad)
+             (a2ui--insert-code-line line)))))))
+ :catalog a2ui-catalog-extensions)
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here

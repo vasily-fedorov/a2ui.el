@@ -1141,5 +1141,179 @@ through `a2ui-apply-result', so tests must do both."
     (should (equal (a2ui--child-refs node "tabs") '("t1" "t2")))
     (should (seq-every-p #'stringp (a2ui--child-refs node "tabs")))))
 
+;;; Display widgets
+
+(ert-deftest a2ui-widget-text-variants ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"h\",\"b\",\"c\"]},{\"id\":\"h\",\"component\":\"Text\",\"text\":\"Title\",\"variant\":\"h2\"},{\"id\":\"b\",\"component\":\"Text\",\"text\":\"body text\"},{\"id\":\"c\",\"component\":\"Text\",\"text\":\"caption\",\"variant\":\"caption\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Title" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "Title")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-h2))
+      (goto-char (point-min))
+      (search-forward "caption")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-caption)))))
+
+(ert-deftest a2ui-widget-text-markdown-heading ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"### Sign in to your account\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Sign in to your account" (buffer-string)))
+      (should-not (string-match-p "###" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "Sign in")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-h3)))))
+
+(ert-deftest a2ui-widget-text-heading-level-clamp ()
+  ;; Six hashes map to the deepest defined heading face and the marker
+  ;; itself must never reach the buffer.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"###### Deep\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should-not (string-match-p "#" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "Deep")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-h5)))))
+
+(ert-deftest a2ui-widget-text-v08-usage-hint ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":{\"Text\":{\"text\":\"Heading\",\"usageHint\":\"h1\"}}}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "Heading")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-h1)))))
+
+(ert-deftest a2ui-widget-text-coerces-values ()
+  ;; A non-string `text' must go through the shared coercion, not a
+  ;; local `format', so numbers, booleans and null behave as elsewhere.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"n\",\"b\",\"z\"]},{\"id\":\"n\",\"component\":\"Text\",\"text\":42},{\"id\":\"b\",\"component\":\"Text\",\"text\":true},{\"id\":\"z\",\"component\":\"Text\",\"text\":null}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "42" (buffer-string)))
+      (should (string-match-p "true" (buffer-string)))
+      (should-not (string-match-p "null" (buffer-string))))))
+
+(ert-deftest a2ui-widget-media-placeholders ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"img\",\"icon\",\"audio\",\"video\"]},{\"id\":\"img\",\"component\":\"Image\",\"url\":\"http://x/y.png\",\"description\":\"A poster\"},{\"id\":\"icon\",\"component\":\"Icon\",\"name\":\"star\"},{\"id\":\"audio\",\"component\":\"AudioPlayer\",\"url\":\"http://x/a.mp3\"},{\"id\":\"video\",\"component\":\"Video\",\"url\":\"http://x/v.mp4\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "image: A poster" (buffer-string)))
+      (should (string-match-p "icon: star" (buffer-string)))
+      (should (string-match-p "audio: http://x/a.mp3" (buffer-string)))
+      (should (string-match-p "video: http://x/v.mp4" (buffer-string))))))
+
+;;; Extension catalog
+
+(ert-deftest a2ui-widget-extensions ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"badge\",\"progress\",\"code\"]},{\"id\":\"badge\",\"component\":\"Badge\",\"text\":\"NEW\"},{\"id\":\"progress\",\"component\":\"Progress\",\"value\":40,\"maxValue\":100},{\"id\":\"code\",\"component\":\"CodeBlock\",\"code\":\"(message \\\"hi\\\")\",\"language\":\"elisp\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "NEW" (buffer-string)))
+      (should (string-match-p "40%" (buffer-string)))
+      (should (string-match-p "(message" (buffer-string))))))
+
+(ert-deftest a2ui-widget-extensions-catalog-isolation ()
+  ;; Extensions are a separate catalog: they must not appear in the
+  ;; standard catalog, and having no schema they are never advertised.
+  (dolist (name '("Badge" "Progress" "CodeBlock"))
+    (should (member name (a2ui-list-components a2ui-catalog-extensions)))
+    (should-not (member name (a2ui-list-components a2ui-catalog-standard))))
+  (dolist (name '("Text" "Icon" "Image" "AudioPlayer" "Video"))
+    (should (member name (a2ui-list-components))))
+  (should-not (member a2ui-catalog-extensions (a2ui--inline-catalog-names))))
+
+(ert-deftest a2ui-widget-progress-edge-values ()
+  ;; A zero maximum must not divide by zero, and out-of-range values
+  ;; clamp to an empty or a full bar.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"z\",\"over\",\"neg\"]},{\"id\":\"z\",\"component\":\"Progress\",\"value\":5,\"maxValue\":0},{\"id\":\"over\",\"component\":\"Progress\",\"value\":250,\"maxValue\":100},{\"id\":\"neg\",\"component\":\"Progress\",\"value\":-5,\"maxValue\":100}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p
+               (concat "\\[" (make-string 20 ?░) "\\] 0%")
+               (buffer-string)))
+      (should (string-match-p
+               (concat "\\[" (make-string 20 ?█) "\\] 100%")
+               (buffer-string)))
+      (goto-char (point-min))
+      (should (= 2 (how-many " 0%"))))))
+
+(ert-deftest a2ui-widget-progress-faces ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Progress\",\"value\":40,\"maxValue\":100}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p
+               (concat "\\[" (make-string 8 ?█) (make-string 12 ?░)
+                       "\\] 40%")
+               (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "█")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  'a2ui-progress-filled))
+      (goto-char (point-min))
+      (search-forward "░")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  'a2ui-progress-empty)))))
+
+(ert-deftest a2ui-widget-codeblock-syntax-faces ()
+  ;; Highlighting happens in a temporary buffer in the guessed major
+  ;; mode; the faces must survive the copy into the surface, and the
+  ;; chrome must stay read-only.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"code\":\"(message \\\"hi\\\")\",\"language\":\"elisp\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "(message")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-code))
+      (goto-char (point-min))
+      (search-forward "\"hi\"")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  'font-lock-string-face))
+      (goto-char (point-min))
+      (search-forward "message")
+      (should (get-text-property (1- (point)) 'read-only)))))
+
+(ert-deftest a2ui-widget-codeblock-unknown-language ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"code\":\"plain text\",\"language\":\"cobol\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "plain text" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "plain")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-code)))))
+
+(ert-deftest a2ui-widget-guess-mode-covers-languages ()
+  (dolist (language '("elisp" "python" "js" "json" "sh" "c" "html" "css"))
+    (should-not (eq (a2ui--guess-mode language) 'fundamental-mode)))
+  (should (eq (a2ui--guess-mode "cobol") 'fundamental-mode))
+  (should (eq (a2ui--guess-mode nil) 'fundamental-mode)))
+
+(ert-deftest a2ui-widget-null-properties-use-defaults ()
+  ;; `a2ui--string' maps JSON null to "", so a null variant must not
+  ;; shadow the v0.8 usage hint, and a null maxValue must not turn a
+  ;; progress bar into a division.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t\",\"p\"]},{\"id\":\"t\",\"component\":\"Text\",\"text\":\"Hinted\",\"variant\":null,\"usageHint\":\"h2\"},{\"id\":\"p\",\"component\":\"Progress\",\"value\":50,\"maxValue\":null}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "Hinted")
+      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-h2))
+      (should (string-match-p
+               (concat "\\[" (make-string 10 ?█) (make-string 10 ?░)
+                       "\\] 50%")
+               (buffer-string))))))
+
 (provide 'a2ui-test)
 ;;; a2ui-test.el ends here
