@@ -125,13 +125,22 @@ relative bindings resolve."
      (template
       (let* ((child-id (car template))
              (pointer (cdr template))
-             (list (a2ui--ptr-get (a2ui--surface-data surface)
-                                  (a2ui--resolve-path pointer context))))
+             (resolved (a2ui--resolve-path pointer context))
+             (list (a2ui--ptr-get (a2ui--surface-data surface) resolved)))
+        (when a2ui--current-instance
+          (puthash a2ui--current-instance resolved
+                   (a2ui--surface-templates surface)))
         (if (vectorp list)
             (dotimes (index (length list))
               (unless first (insert "  "))
               (setq first nil)
-              (a2ui-render-child child-id (format "%s/%d" pointer index) t))
+              ;; RESOLVED may be nil when the template carries no path,
+              ;; and `(format "%s/%d" nil 0)' is the literal "nil/0",
+              ;; which resolves nowhere; the empty string yields "/0".
+              (a2ui-render-child child-id
+                                 (concat (or resolved "") "/"
+                                         (number-to-string index))
+                                 t))
           (a2ui--insert-chrome "  (empty list)")))))))
 
 (a2ui-register-component

@@ -1977,6 +1977,31 @@ put JSON null into the model: `updateDataModel' deletes the key."
                                          :test #'equal)
                             '("alpha" "beta" "gamma"))))))))
 
+(ert-deftest a2ui-template-nested-relative-paths ()
+  ;; A template inside a template binds relative to the resolved array
+  ;; path of its own container, `/outer/0/inner', not to the raw pointer
+  ;; `inner', which resolves under `/` and renders nothing.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/outer\"}},{\"id\":\"row\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"inner-list\"]}},{\"id\":\"inner-list\",\"component\":\"List\",\"children\":{\"componentId\":\"cell\",\"path\":\"inner\"}},{\"id\":\"cell\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"outer\":[{\"name\":\"A\",\"inner\":[{\"name\":\"A1\"}]}]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (regions (a2ui--surface-regions surface))
+         (templates (a2ui--surface-templates surface)))
+    (with-current-buffer buffer
+      (should (string-match-p "A1" (buffer-string))))
+    (should (gethash (cons "cell" "/outer/0/inner/0") regions))
+    (should (equal (gethash (cons "root" nil) templates) "/outer"))
+    (should (equal (gethash (cons "inner-list" "/outer/0") templates)
+                   "/outer/0/inner"))
+    ;; The unresolved shapes must not exist: `inner/0' is what the raw
+    ;; pointer produced, and `nil/0' is what a nil template path gives.
+    (should-not (gethash (cons "cell" "inner/0") regions))
+    (let ((keys nil))
+      (maphash (lambda (key _value) (push (format "%s" key) keys)) regions)
+      (maphash (lambda (key _value) (push (format "%s" key) keys)) templates)
+      (should-not (cl-some (lambda (key) (string-match-p "nil/0" key)) keys)))))
+
 (ert-deftest a2ui-static-region-addressable-by-id ()
   ;; A static node keeps `(id . nil)' as its key, and both entry points
   ;; must still accept the bare id.
