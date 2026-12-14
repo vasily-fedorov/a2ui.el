@@ -17,14 +17,14 @@ binary and no third-party Emacs packages.
 ```
 
 The runner is `test/run-tests.sh`; the suite is `test/a2ui-test.el` and
-is entirely offline — it starts no process, binds no port and opens no
+is entirely offline: it starts no process, binds no port and opens no
 connection. The one deliberate exception is documented under
 "Failure-path test" below: it targets a port with nothing listening, so
 it exercises a failed transfer without needing a service.
 
 **Do not pass `t` as the selector.** `ert-run-tests-batch-and-exit`
 treats its argument as a selector, and the symbol `t` means "every test
-whose name matches the regexp `t`" — which silently drops every test
+whose name matches the regexp `t`", which silently drops every test
 without a `t` in its name. The runner's no-argument path passes `t`
 itself and is correct; the hazard is only when typing a selector by hand.
 
@@ -39,7 +39,7 @@ The two numbers must agree. If the suite reports more tests than the
 deftest count, delete `*.elc` in the repository root and in `test/` and
 rerun.
 
-**Template instance identity.** A `List` or `Tabs` template is covered
+**Template instance identity.** A `List` or `Row` template is covered
 per item. `a2ui-template-instance-regions` proves one region per
 instance; `a2ui-template-data-update-patches-one-instance` and
 `a2ui-template-array-grow-shrink` prove that a data change repaints one
@@ -49,7 +49,15 @@ item, or the whole container when the array changes shape;
 lookup; `a2ui-template-focus-survives-sibling-patch` proves the caret
 and typed text survive a sibling repaint; and
 `a2ui-static-region-addressable-by-id` proves the static path is
-unchanged. `docs/templates.md` records the measurements.
+unchanged. Three more pin the container-aware key and the bookkeeping
+guards: `a2ui-template-two-containers-share-template` proves two
+containers with the same child id and array path no longer collide;
+`a2ui-patch-clears-stale-template-record` proves a patched node drops
+its old template record; and
+`a2ui-save-focus-ignores-dead-marker-region` proves focus save skips
+regions whose markers are dead. The suite now reports 240 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 240.
+`docs/templates.md` records the measurements.
 
 ## Byte-compilation gate
 
@@ -71,7 +79,7 @@ test runner always loads source.
 what was measured, one row per stand with the command and its output.
 No stand is recorded as passed without that output.
 
-### Stand A — scripted A2A agent (no API key)
+### Stand A: scripted A2A agent (no API key)
 
 An agent that replays a recorded scenario instead of calling a model, so
 it needs no credentials and is deterministic.
@@ -102,7 +110,7 @@ slot is only filled by the v0.8 `beginRendering` form. Do not read
 
 Set `PORT=…` to move off 10010.
 
-### Stand B — MCP server over stdio
+### Stand B: MCP server over stdio
 
 The recipe sample renders a form and then a card, and its action path
 reports an unknown tool as an error rather than failing silently. See
@@ -121,7 +129,7 @@ Two constraints that cost real debugging time:
   path is stdio. `--transport sse` is a different protocol
   (`GET /sse` plus `POST /messages/`) and is not what this client speaks.
 
-### Stand D — AG-UI endpoint
+### Stand D: AG-UI endpoint
 
 An AG-UI server has no agent card: it accepts a run and streams events,
 and the surface arrives in an `ACTIVITY_SNAPSHOT` event whose
@@ -174,7 +182,7 @@ host, or a 401, ends in `TRANSPORT_ERROR` in the log and `last-error`,
 which is the expected outcome, not a rendering bug.  The file is
 deleted on both paths.
 
-### Stand C — official example corpus
+### Stand C: official example corpus
 
 Every file under `catalogs/basic/{v0_9,v0_9_1,v1}/examples` is a
 **wrapper** object, `{"name": …, "description": …, "messages": […]}`,

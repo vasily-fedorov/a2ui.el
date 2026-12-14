@@ -1,4 +1,4 @@
-#+title: a2ui.el — native A2UI client for GNU Emacs
+#+title: a2ui.el - native A2UI client for GNU Emacs
 #+author: a2ui.el contributors
 #+language: en
 
@@ -179,10 +179,11 @@ that declare =acceptsInlineCatalogs= can then use them.
   =message/send= data part; AG-UI has no side channel, so the action
   envelope is sent in the canonical =forwardedProps.a2uiAction.userAction=
   slot of a new run in the same thread, with an empty =messages= array.
-- =List= and =Tabs= templates follow per-item updates.  Each rendered
-  instance is keyed by its component id and iterator path, so a later
-  =updateDataModel= for one item repaints that item only; a change to the
-  array itself repaints the container.  See =docs/templates.md=.
+- =List= and =Row= templates follow per-item updates.  Each rendered
+  instance is keyed by its component id, iterator path and container,
+  so a later =updateDataModel= for one item repaints that item only; a
+  change to the array itself repaints the container.  See
+  =docs/templates.md=.
 
 * Tests
 

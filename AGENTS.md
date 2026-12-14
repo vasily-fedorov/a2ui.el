@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for anyone — human or agent — working in this repository.
+Instructions for anyone, human or agent, working in this repository.
 
 ## What this is
 
@@ -15,7 +15,7 @@ process is `curl`.
 - GNU Emacs **30.1 or newer** is required (this machine has 30.2). Ubuntu's
   packaged 29.3 cannot run the code: it lacks the native-JSON behaviour and
   the `widget.el` fixes the renderer depends on. Do not "make it work on
-  29" — that is out of scope.
+  29" - that is out of scope.
 - `curl` must be on `PATH`; the transports spawn it.
 - `origin` is `https://github.com/vasily-fedorov/emacs-a2ui` and the
   public branch is `main` (the local branch may be named
@@ -27,7 +27,7 @@ process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (222 tests, offline, no process or socket except the one
+# Unit tests (240 tests, offline, no process or socket except the one
 # documented closed-port failure test).
 ./test/run-tests.sh
 
@@ -87,7 +87,7 @@ cd /tmp/a2ui-upstream/samples/community/mcp/a2ui-over-mcp-recipe
 uv run --with 'mcp<2' python -m server --transport stdio
 ```
 
-`root=nil` in the A2A stand output is correct for protocol 1.0 — do not
+`root=nil` in the A2A stand output is correct for protocol 1.0 - do not
 "fix" it.
 
 ## Boundaries
@@ -123,4 +123,4 @@ uv run --with 'mcp<2' python -m server --transport stdio
 | user-facing commands and key bindings | `a2ui.el` |
 | how to test, and what is not covered | `docs/testing.md` |
 | what was measured end to end | `docs/e2e-report.md` |
-| why a list or tab template keys regions by instance | `docs/templates.md` |
+| why a list template keys regions by instance | `docs/templates.md` |
