@@ -527,12 +527,17 @@ widget whose action must refresh its own readout.  A boolean force
 would repaint every bound node, including a field the user is
 editing, so the caller passes an id instead."
   (when (and path (a2ui-set-data-value path value surface))
-    (let ((active (a2ui--node-containing-point surface))
-          (mark (copy-marker (point))))
+    (let* ((active (a2ui--node-containing-point surface))
+           (active-key (and active (a2ui--instance-key active)))
+           (mark (copy-marker (point))))
       (unwind-protect
           (dolist (id (a2ui-bindings-referencing surface path))
-            (when (or (equal id force-id)
-                      (not (equal id active)))
+            ;; ACTIVE is an instance key while ID is a bare component
+            ;; id, so both sides normalize; otherwise the field being
+            ;; edited stops matching itself and is rebuilt.
+            (when (or (equal (a2ui--instance-key id)
+                             (and force-id (a2ui--instance-key force-id)))
+                      (not (equal (a2ui--instance-key id) active-key)))
               (a2ui--patch-node surface id)))
         (when (marker-buffer mark)
           (goto-char (marker-position mark)))

@@ -1059,7 +1059,7 @@ through `a2ui-apply-result', so tests must do both."
          (end (with-current-buffer dead (copy-marker 1))))
     (kill-buffer dead)
     (should-not (marker-position end))
-    (puthash "root" (cons (copy-marker 1) end)
+    (puthash (cons "root" nil) (cons (copy-marker 1) end)
              (a2ui--surface-regions surface))
     (with-temp-buffer
       (insert "abcdef")
@@ -1950,7 +1950,47 @@ put JSON null into the model: `updateDataModel' deletes the key."
         (insert "hi")
         (goto-char (widget-field-start field))
         (should-not (get-text-property (point) 'a2ui-node))
-        (should (equal (a2ui--node-containing-point surface) "root"))))))
+        (should (equal (a2ui--node-containing-point surface) (cons "root" nil)))))))
+
+;;; Template instance identity
+
+(ert-deftest a2ui-template-instance-regions ()
+  ;; One component description rendered per array element must own one
+  ;; region per element, keyed by the iterator path; otherwise a patch
+  ;; aimed at one item rebuilds a sibling.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (dolist (path '("/items/0" "/items/1" "/items/2"))
+      (let* ((region (a2ui--node-region surface (cons "row" path)))
+             (covered (and region
+                           (with-current-buffer buffer
+                             (string-trim
+                              (buffer-substring-no-properties
+                               (marker-position (car region))
+                               (marker-position (cdr region))))))))
+        (should region)
+        (should (equal covered
+                       (nth (cl-position path '("/items/0" "/items/1" "/items/2")
+                                         :test #'equal)
+                            '("alpha" "beta" "gamma"))))))))
+
+(ert-deftest a2ui-static-region-addressable-by-id ()
+  ;; A static node keeps `(id . nil)' as its key, and both entry points
+  ;; must still accept the bare id.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (a2ui--node-region surface (cons "b" nil)))
+      (should (equal (a2ui--node-region surface "b")
+                     (a2ui--node-region surface (cons "b" nil))))
+      (should (a2ui--patch-node surface "b"))
+      (should (string-match-p "two" (buffer-string)))
+      (should (string-match-p "one" (buffer-string))))))
 
 ;;; Streaming parsers
 

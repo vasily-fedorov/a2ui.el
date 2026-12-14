@@ -511,6 +511,8 @@ returns nil for static children."
   (root nil)
   (data nil)
   (regions (make-hash-table :test #'equal))
+  (instance-parents (make-hash-table :test #'equal))
+  (templates (make-hash-table :test #'equal))
   (rendered (make-hash-table :test #'equal))
   (pending nil)
   (section nil)

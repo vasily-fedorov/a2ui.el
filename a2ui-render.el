@@ -211,15 +211,33 @@ matters while the user is typing in a field."
      ((string-match-p "standard" catalog) (list a2ui-catalog-extensions))
      (t (list a2ui-catalog-extensions a2ui-catalog-standard)))))
 
-(defun a2ui--tag-node (start end id)
-  "Tag text between START and END with ID.
-Only text that carries no `a2ui-node' property yet is tagged."
+(defun a2ui--instance-key (id &optional context)
+  "Return the instance key of component ID rendered at CONTEXT.
+A key is (ID . CONTEXT), so a static node is (ID . nil).  ID may
+already be a key, which is then returned unchanged; every entry
+point normalizes through here."
+  (if (and (consp id) (stringp (car id)))
+      id
+    (cons id context)))
+
+(defvar a2ui--current-instance nil
+  "Instance key of the node being rendered.")
+
+(defvar a2ui--instance-parent nil
+  "Instance key of the node's parent, or nil at the root.")
+
+(defun a2ui--tag-node (start end id instance)
+  "Tag text between START and END with ID and its INSTANCE key.
+Only text that carries no `a2ui-node' property yet is tagged.  Both
+properties are written over the same spans, so an inner node's key
+is never overwritten by its parent's."
   (let ((position (if (markerp start) (marker-position start) start))
         (limit (if (markerp end) (marker-position end) end)))
     (while (< position limit)
       (let ((next (next-single-property-change position 'a2ui-node nil limit)))
         (unless (get-text-property position 'a2ui-node)
-          (put-text-property position next 'a2ui-node id))
+          (put-text-property position next 'a2ui-node id)
+          (put-text-property position next 'a2ui-instance instance))
         (setq position next)))))
 
 (defun a2ui--render-node (connection surface id &optional context-path)
@@ -227,41 +245,47 @@ Only text that carries no `a2ui-node' property yet is tagged."
 CONNECTION reports render failures, and CONTEXT-PATH is the iterator
 path of the node, if any.  The return value is the recorded marker
 pair for the node."
-  (let ((start (copy-marker (point) nil))
-        (node (gethash id (a2ui--surface-components surface))))
-    (cond
-     ((null node)
-      (a2ui--insert-chrome (format "⟪missing: %s⟫" id) 'help-echo id))
-     (t
-      (let ((renderer (a2ui--component-renderer
-                       (a2ui--node-type node)
-                       (a2ui--surface-catalogs surface))))
-        (if (null renderer)
-            (progn
-              (a2ui--report-error connection "UNKNOWN_COMPONENT"
-                                  (format "No renderer for component %s"
-                                          (a2ui--node-type node))
-                                  'render)
-              (a2ui--insert-chrome
-               (format "⟪unknown: %s (%s)⟫" (a2ui--node-type node) id)
-               'help-echo (format "No renderer registered for %s"
-                                  (a2ui--node-type node))))
-          (condition-case err
-              (funcall renderer node context-path surface)
-            (error
-             (a2ui--report-error connection "RENDER_ERROR"
-                                 (error-message-string err)
-                                 'render)
-             (a2ui--insert-chrome
-              (format "⟪error: %s⟫" (a2ui--node-type node))
-              'help-echo (error-message-string err))))))))
-    ;; The end marker must not move when a later sibling is inserted
-    ;; at the same position, otherwise a region swallows its sibling.
-    (let ((end (copy-marker (point) nil)))
-      (when (> (marker-position end) (marker-position start))
-        (a2ui--tag-node start end id))
-      (puthash id (cons start end) (a2ui--surface-regions surface))
-      (cons start end))))
+  (let* ((start (copy-marker (point) nil))
+         (key (a2ui--instance-key id context-path))
+         (node (gethash (car key) (a2ui--surface-components surface))))
+    (when a2ui--instance-parent
+      (puthash key a2ui--instance-parent
+               (a2ui--surface-instance-parents surface)))
+    (let ((a2ui--current-instance key)
+          (a2ui--instance-parent key))
+      (cond
+       ((null node)
+        (a2ui--insert-chrome (format "⟪missing: %s⟫" (car key)) 'help-echo (car key)))
+       (t
+        (let ((renderer (a2ui--component-renderer
+                         (a2ui--node-type node)
+                         (a2ui--surface-catalogs surface))))
+          (if (null renderer)
+              (progn
+                (a2ui--report-error connection "UNKNOWN_COMPONENT"
+                                    (format "No renderer for component %s"
+                                            (a2ui--node-type node))
+                                    'render)
+                (a2ui--insert-chrome
+                 (format "⟪unknown: %s (%s)⟫" (a2ui--node-type node) (car key))
+                 'help-echo (format "No renderer registered for %s"
+                                    (a2ui--node-type node))))
+            (condition-case err
+                (funcall renderer node context-path surface)
+              (error
+               (a2ui--report-error connection "RENDER_ERROR"
+                                   (error-message-string err)
+                                   'render)
+               (a2ui--insert-chrome
+                (format "⟪error: %s⟫" (a2ui--node-type node))
+                'help-echo (error-message-string err))))))))
+      ;; The end marker must not move when a later sibling is inserted
+      ;; at the same position, otherwise a region swallows its sibling.
+      (let ((end (copy-marker (point) nil)))
+        (when (> (marker-position end) (marker-position start))
+          (a2ui--tag-node start end (car key) key))
+        (puthash key (cons start end) (a2ui--surface-regions surface))
+        (cons start end)))))
 
 (defun a2ui-render-child (child-id &optional context-path inline)
   "Render CHILD-ID of the current surface.
@@ -298,6 +322,8 @@ iterator path the children are resolved against."
         (a2ui--current-indent 0)
         (start (copy-marker (point) nil)))
     (clrhash (a2ui--surface-regions surface))
+    (clrhash (a2ui--surface-instance-parents surface))
+    (clrhash (a2ui--surface-templates surface))
     (clrhash (a2ui--surface-rendered surface))
     (a2ui--insert-chrome (format "── [%s] ──" (a2ui--surface-id surface))
                          'face 'a2ui-h3)
@@ -513,29 +539,47 @@ descendants."
     (seq-filter (lambda (id) (not (a2ui--has-dirty-ancestor parents id ids)))
                 ids)))
 
-(defun a2ui--node-region (surface id)
-  "Return the (START . END) marker pair recorded for ID in SURFACE.
-The marker pair is nil when the node was never rendered."
-  (let ((region (gethash id (a2ui--surface-regions surface))))
+(defun a2ui--node-region (surface instance)
+  "Return the (START . END) marker pair recorded for INSTANCE in SURFACE.
+INSTANCE is an instance key or a bare component id, which names the
+static instance (ID . nil).  The marker pair is nil when the node
+was never rendered."
+  (let ((region (gethash (a2ui--instance-key instance)
+                         (a2ui--surface-regions surface))))
     (and region
          (marker-position (car region))
          (marker-position (cdr region))
          region)))
 
 (defun a2ui--save-focus (surface)
-  "Return (ID . OFFSET) of the node at point in SURFACE, or nil.
-ID is the node id and OFFSET is the point offset into its region."
-  (let ((id (get-text-property (point) 'a2ui-node)))
-    (when id
-      (let ((region (gethash id (a2ui--surface-regions
-                                 (or surface a2ui--current-surface)))))
-        (when (and region (marker-position (car region)))
-          (cons id (- (point) (marker-position (car region)))))))))
+  "Return (KEY . OFFSET) of the node at point in SURFACE, or nil.
+KEY is the instance key of the node and OFFSET is the point offset
+into its region.  Typed text carries no `a2ui-node' property, so the
+smallest region containing point is the fallback."
+  (let* ((surface (or surface a2ui--current-surface))
+         (key (a2ui--instance-key
+               (or (get-text-property (point) 'a2ui-instance)
+                   (get-text-property (point) 'a2ui-node))))
+         (region (gethash key (a2ui--surface-regions surface))))
+    (maphash (lambda (candidate candidate-region)
+               (let ((start (marker-position (car candidate-region)))
+                     (end (marker-position (cdr candidate-region))))
+                 (when (and start end (<= start (point)) (< (point) end)
+                            (or (null region)
+                                (< (- end start)
+                                   (- (marker-position (cdr region))
+                                      (marker-position (car region))))))
+                   (setq key candidate
+                         region candidate-region))))
+             (a2ui--surface-regions surface))
+    (when (and region (marker-position (car region))
+               (stringp (car key)))
+      (cons key (- (point) (marker-position (car region)))))))
 
 (defun a2ui--restore-focus (mark &optional surface)
-  "Move point to MARK, a (ID . OFFSET) pair, in SURFACE."
+  "Move point to MARK, a (KEY . OFFSET) pair, in SURFACE."
   (when mark
-    (let* ((region (gethash (car mark)
+    (let* ((region (gethash (a2ui--instance-key (car mark))
                             (a2ui--surface-regions
                              (or surface a2ui--current-surface))))
            (start (and region (marker-position (car region))))
@@ -543,44 +587,80 @@ ID is the node id and OFFSET is the point offset into its region."
       (when start
         (goto-char (min (+ start (cdr mark)) (max start (1- (or end start)))))))))
 
-(defun a2ui--surface-ancestors (surface id)
-  "Return the ancestor ids of ID in SURFACE, nearest first.
+(defun a2ui--instance-ancestors (surface key)
+  "Return the instance ancestor keys of KEY in SURFACE, nearest first.
 Stops at a cycle so malformed input cannot hang."
-  (let* ((parents (a2ui--surface-parents surface))
+  (let* ((parents (a2ui--surface-instance-parents surface))
          (result nil)
-         (current (gethash id parents))
-         (seen (list id)))
+         (current (gethash (a2ui--instance-key key) parents))
+         (seen (list key)))
     (while (and current (not (member current seen)))
       (push current result)
       (push current seen)
       (setq current (gethash current parents)))
     (nreverse result)))
 
-(defun a2ui--repair-region-ends (surface id new-end)
+(defun a2ui--repair-region-ends (surface instance new-end)
   "Grow SURFACE's ancestor regions so none ends before NEW-END.
-Deleting ID's region collapses ancestor end markers to the patch
-start; they must cover the freshly rendered text again.  A region
-whose end marker has no position cannot cover anything, so it counts
-as an infinite deficit rather than as one to skip."
-  (dolist (owner (cons id (a2ui--surface-ancestors surface id)))
-    (let ((region (gethash owner (a2ui--surface-regions surface))))
-      (when (and region
-                 (< (or (marker-position (cdr region)) most-negative-fixnum)
-                    new-end))
-        (set-marker (cdr region) new-end))))
+Deleting INSTANCE's region collapses ancestor end markers to the
+patch start; they must cover the freshly rendered text again.  A
+region whose end marker has no position cannot cover anything, so it
+counts as an infinite deficit rather than as one to skip."
+  (let ((key (a2ui--instance-key instance)))
+    (dolist (owner (cons key (a2ui--instance-ancestors surface key)))
+      (let ((region (gethash owner (a2ui--surface-regions surface))))
+        (when (and region
+                   (< (or (marker-position (cdr region)) most-negative-fixnum)
+                      new-end))
+          (set-marker (cdr region) new-end)))))
   (let ((section (a2ui--surface-section surface)))
     (when (and section
                (< (or (marker-position (cdr section)) most-negative-fixnum)
                   new-end))
       (set-marker (cdr section) new-end))))
 
-(defun a2ui--patch-node (surface id)
-  "Re-render component ID of SURFACE in place.
-Return non-nil when the node was patched.  Falls back to redrawing
-the whole surface when the node has no recorded region.  The current
-surface and connection are bound here, because widget callbacks and
-timers reach this function outside a full render."
-  (let ((region (a2ui--node-region surface id)))
+(defun a2ui--purge-descendant-instances (surface key)
+  "Forget every instance of SURFACE below instance KEY.
+A removed template item must not leave a region, a parent entry or a
+template record behind, or a later patch aims at a phantom."
+  (let ((doomed nil)
+        (regions (a2ui--surface-regions surface)))
+    (maphash (lambda (candidate _region)
+               (when (and (not (equal candidate key))
+                          (member key (a2ui--instance-ancestors
+                                       surface candidate)))
+                 (push candidate doomed)))
+             regions)
+    (dolist (candidate doomed)
+      (remhash candidate regions)
+      (remhash candidate (a2ui--surface-instance-parents surface))
+      (remhash candidate (a2ui--surface-templates surface)))))
+
+(defun a2ui--instance-keys (surface ids)
+  "Return the instance keys of SURFACE whose component id is in IDS.
+Ordered by region start, so patching them is deterministic."
+  (let ((keys nil))
+    (maphash (lambda (key region)
+               (when (and (stringp (car key))
+                          (member (car key) ids)
+                          (marker-position (car region)))
+                 (push (cons key region) keys)))
+             (a2ui--surface-regions surface))
+    (mapcar #'car
+            (sort keys (lambda (a b)
+                         (< (marker-position (car (cdr a)))
+                            (marker-position (car (cdr b)))))))))
+
+(defun a2ui--patch-node (surface instance)
+  "Re-render component INSTANCE of SURFACE in place.
+INSTANCE is an instance key or a bare component id, which names the
+static instance.  Return non-nil when the node was patched.  Falls
+back to redrawing the whole surface when the node has no recorded
+region.  The current surface and connection are bound here, because
+widget callbacks and timers reach this function outside a full
+render."
+  (let* ((key (a2ui--instance-key instance))
+         (region (a2ui--node-region surface key)))
     (if (null region)
         (progn (a2ui--redraw-surface surface) t)
       (let ((inhibit-read-only t)
@@ -591,9 +671,11 @@ timers reach this function outside a full render."
         (goto-char start)
         (delete-region start end)
         (a2ui--widget-reset)
-        (a2ui--render-node a2ui--current-connection surface id nil)
+        (remhash key (a2ui--surface-regions surface))
+        (a2ui--purge-descendant-instances surface key)
+        (a2ui--render-node a2ui--current-connection surface (car key) (cdr key))
         (widget-setup)
-        (a2ui--repair-region-ends surface id (point))
+        (a2ui--repair-region-ends surface key (point))
         t))))
 
 (provide 'a2ui-render)
