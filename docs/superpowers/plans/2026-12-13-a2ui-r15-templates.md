@@ -14,13 +14,13 @@
 
 **What you'll get:** the renderer learns that one component description can appear many times, and remembers which appearance is which. The list also stops losing rows on refresh, nested lists bind to the right item, and the documentation that currently calls this a known limitation is corrected.
 
-**Why this approach:** the renderer already carries the per-item path through rendering and already records, for every binding, which path it points at. The only thing missing is identity: regions, focus and the binding match are keyed by component id alone, so three appearances of the same id fight over one slot. We give every appearance a key, `(component-id . iterator-path)`, and leave static surfaces on the same key with an empty path, so the ordinary case behaves exactly as before.
+**Why this approach:** the renderer already carries the per-item path through rendering and already records, for every binding, which path it points at. The only thing missing is identity: regions, focus and the binding match are keyed by component id alone, so three appearances of the same id fight over one slot. We give every appearance a key, `(component-id . iterator-path)` (the delivered key is the three-element list `(ID CONTEXT CONTAINER-KEY)`; the two-element form is the historical design wording), and leave static surfaces on the same key with an empty path, so the ordinary case behaves exactly as before.
 
 **What it will NOT do:** no transport change, no protocol change, no new dependency, no public API rename, no new widget, and no change to how component updates merge (removing a component from a payload still deletes nothing).
 
 **Effort:** Large
 **Risk:** Medium - the key change runs through the two behaviours earlier fixes paid for: text being typed in a field must survive, and a slider readout must repaint.
-**Decisions to sanity-check:** the instance key is a cons, not a compound string; focus keeps `a2ui-node` as the bare id and adds `a2ui-instance` for the key; the public binding lookup keeps returning ids while a new internal one returns keys; a changed path that equals or contains a template's array path repaints the whole container, everything deeper repaints one instance.
+**Decisions to sanity-check:** the instance key is a cons, not a compound string (delivered as the three-element list `(ID CONTEXT CONTAINER-KEY)`, not a cons); focus keeps `a2ui-node` as the bare id and adds `a2ui-instance` for the key; the public binding lookup keeps returning ids while a new internal one returns keys; a changed path that equals or contains a template's array path repaints the whole container, everything deeper repaints one instance.
 
 Your next move: approve and run this with `$ulw-execute`, or ask for a high-accuracy review first. Full execution detail follows below.
 
@@ -97,6 +97,10 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 - Wave 2: **2** and **4** in parallel (both need only todo 1; different files).
 - Wave 3: **3** (needs 1 and 2: it consumes the recorded array paths and instance keys).
 - Wave 4: **5** (needs 3, because the document's measurements and probe output only exist once the behaviour has landed).
+- Wave 5: **6** (after todo 5; hardens the key and instance bookkeeping).
+- Wave 6: **7** (needs 6; documentation and tracked plan sync after the F1/F4 review).
+- Wave 7: **9** (needs 1-7; core/render layering, checkdoc and the remaining wording).
+- Wave 8: **8** (needs 1-7 and 9; dead-marker test, in-place patch assertions and plan totals).
 - Then the final verification wave.
 
 ### Dependency matrix
@@ -108,10 +112,14 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 | 3 | 1, 2 | 5 | - |
 | 4 | 1 | - | 2 |
 | 5 | 3 | - | - |
-| F1 | 1-5 | - | F2, F3, F4 |
-| F2 | 1-5 | - | F1, F3, F4 |
-| F3 | 1-5 | - | F1, F2, F4 |
-| F4 | 1-5 | - | F1, F2, F3 |
+| 6 | 5 | 7 | - |
+| 7 | 6 | 8, 9 | - |
+| 8 | 1-7, 9 | the final verification wave | - |
+| 9 | 1-7 | 8 | - |
+| F1 | 1-9 | - | F2, F3, F4 |
+| F2 | 1-9 | - | F1, F3, F4 |
+| F3 | 1-9 | - | F1, F2, F4 |
+| F4 | 1-9 | - | F1, F2, F3 |
 
 ## Todos
 
@@ -219,6 +227,37 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
   Acceptance criteria (agent-executable): the doc probe extracted from `docs/templates.md` prints the documented block byte for byte; `git grep -n "documented, not fixed" -- docs ':!docs/superpowers/plans'` returns nothing; `git grep -n "not patched in place" -- docs ':!docs/superpowers/plans'` returns nothing; `git grep -n "Tabs" -- docs/templates.md README.org docs/testing.md | grep -i template` returns nothing falsely claiming Tabs templates; README headings are still 11; suite still 240; the three evidence files exist and are non-empty.
   Commit: Y | `docs: align the tracked record with the delivered key and fix the review findings`
   Recommended task executor category: writing - prose and plan sync only.
+
+- [ ] 8. Make the dead-marker focus test real (red-first on aaccde1), strengthen the patch tests against a full-redraw fallback, and fix the plan's stale totals
+  What to do: F1 round 2 returned CHANGES-REQUESTED with one blocking finding and three non-blocking ones.
+  (a) BLOCKING: `a2ui-save-focus-ignores-dead-marker-region` (test/a2ui-test.el around 2259) does not reach the guard it is named for: point sits in a live region, the ghost entries have nil markers and are skipped by `(and start end ...)`, so the test passes on code with the guard removed and on `aaccde1` (before the fix). Rewrite it so the region stored under the instance key AT POINT has dead markers: replace that region's cons with `(cons dead-marker dead-marker)` (dead markers via a killed buffer as the test already does), keep point inside the live text so the property lookup resolves to that key. Then on `aaccde1`'s `a2ui--save-focus` the maphash branch subtracts `(marker-position (cdr region))` = nil and signals `wrong-type-argument number-or-marker-p`; on HEAD the guard sets `region` to nil and the function returns a key or nil without signalling. Prove the red run by extracting this single test form into a temp file and running it against a `git archive aaccde1` tree; paste that failure.
+  (b) F1 finding 2: add an in-place assertion to the tests that claim patch semantics and currently also pass if `a2ui--patch-node` redraws the whole surface. Specifically: `a2ui-template-instance-regions` and `a2ui-template-two-containers-share-template` capture the region marker pair of row 0 (both containers) BEFORE an `updateDataModel` on `/items/1/name` and assert the same `eq` cons object after; `a2ui-static-region-addressable-by-id` captures node `a`'s region before `(a2ui--patch-node surface "b")` and asserts it is the same `eq` object after; `a2ui-patch-clears-stale-template-record` adds a static Text sibling and stamps an `a2ui-probe` text property on it before the List->Column update and asserts the property survives. Do not add new tests; keep the count at 240.
+  (c) F1 finding 3: fix the stale totals in the plan and in the tracked copy: TL;DR machine line ("5 implementation todos in 4 waves" -> 8 implementation todos), Must have "Seven new ERT tests" -> "Ten new ERT tests", Verification "After: 237" -> "After: 240", F1 row text "diff review of the five commits" -> "eight commits", Commit strategy "Five commits, one per todo" -> the eight commits actually landed (66983a9, d1bdc00, 771c87e, 90767e5, aaccde1, 20b6e25, c312a43, and this row's commit), and the Execution strategy waves and dependency matrix must list todos 1-8 truthfully. Then sync `docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md` (keep its 5-line "Tracked copy." preamble; `diff <(tail -n +9 docs/.../plan.md) .omo/plans/...` must be empty) and mark row 8 `[x]` before the copy.
+  (d) F1 finding 4 (non-blocking): c312a43 also turned pre-existing em dashes into hyphens in a handful of untouched lines of AGENTS.md, README.org and docs/testing.md. Accept it as punctuation-only and note that decision in this row; do not revert.
+  Must NOT do: do not edit any product `.el` file (a2ui*.el) - this row is tests and plan text only; do not weaken or remove an assertion; keep the count at 240; never stage `tz.md`; no new U+2014 em dash.
+  Closes: F1 round-2 findings 1-3 (and records 4 as accepted)
+  Parallelization: Wave 8 | Blocked by: 1-7, 9 | Blocks: the final verification wave
+  References: `test/a2ui-test.el:1955-2300`, `a2ui-render.el:568-604` (save-focus), `.omo/evidence/verify-F1-a2ui-r15-templates.md`, `.omo/plans/a2ui-r15-templates.md`, `docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md`
+  Acceptance criteria (agent-executable): `rm -f *.elc test/*.elc; ./test/run-tests.sh 2>&1 | tail -3` -> `Ran 240 tests, 240 results as expected, 0 unexpected`; `grep -c '^(ert-deftest' test/a2ui-test.el` = 240; the rewritten dead-marker test fails on an aaccde1 tree and passes at HEAD; under a temporary mutation of `a2ui--patch-node` to `a2ui--redraw-surface`, the four strengthened tests now fail; compile gate silent; `diff <(tail -n +9 docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md) .omo/plans/a2ui-r15-templates.md` empty.
+  Commit: Y | `fix(test): make the dead-marker focus test real and pin in-place patching`
+  Recommended task executor category: deep-low - precise test surgery with a red-run proof on an archived commit.
+
+- [x] 9. Restore the core/render layering, fix the checkdoc complaint and the remaining docs/spec wording that contradicts the delivered three-part key
+  What to do: F2 and F4 round 2 returned CHANGES-REQUESTED with these items.
+  (a) F2 must-fix 1: `a2ui-core.el` now calls `a2ui--instance-context` and `a2ui--instance-key`, which are defined in `a2ui-render.el`. Core has no require on rendering and its Commentary promises "No dependency on rendering or transports". Prove with `emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile a2ui-core.el` -> "the function 'a2ui--instance-key' is not known to be defined". Fix by MOVING `a2ui--instance-key`, `a2ui--instance-context` and `a2ui--instance-container` from `a2ui-render.el` into `a2ui-core.el` near `a2ui--referencing-instances` (render already requires core, so render keeps calling them). Then a standalone core compile must exit 0, and `a2ui-render.el a2ui-core.el` in either order must compile clean.
+  (b) F2 must-fix 2: checkdoc warns `a2ui-render.el:215: Argument 'container' should appear (as CONTAINER) in the doc string` for `a2ui--instance-key`. Rewrite its docstring so CONTAINER appears as an argument name (e.g. "Return the instance key of component ID at CONTEXT and optionally CONTAINER.") while keeping the `(ID CONTEXT CONTAINER-KEY)` description. checkdoc must be silent on all four product files after this change.
+  (c) F2 optional but cheap correctness: `a2ui--resolve-instance`'s direct-key branch accepts a key whose start marker has a position but whose end marker is dead, while `a2ui--node-region` rejects that pair; require both marker positions in the direct branch so a live sibling of the same bare id can be chosen. Also `a2ui--patch-node` resolves the instance twice; pass the resolved key through instead.
+  (d) F2 optional test hygiene: `a2ui-test--key-for` (test/a2ui-test.el around 1971) is indented one space too deep; `emacs-lisp-mode` `indent-region` changes only that line.
+  (e) F4 finding: docs/templates.md section 3 says "A static node is `(id nil nil)`" and the design spec 6.2 says the same; the code keys a NON-root static node `(id nil CONTAINER-KEY)` (probe: `("a" nil ("root" nil nil))`). Correct both documents: only the root is `(id nil nil)`, and describe the container part. Add one assertion in `a2ui-static-region-addressable-by-id` that the non-root `b` key's container equals the root key.
+  (f) F4 finding: design spec section 4 "Structures" (around lines 129-131) still shows `regions ; hash component-id -> (start . end)` and a `focus` slot that the delivered `a2ui--surface` struct does not have. Correct that struct block to match `a2ui-core.el:504-517`: `regions` keyed by the three-element instance key, no `focus` slot, `instance-parents` and `templates` slots listed.
+  (g) F4 optional bookkeeping: the plan TL;DR / decision line still says the key is a cons `(component-id . iterator-path)`; note there that the delivered key is the three-element `(ID CONTEXT CONTAINER-KEY)` (leave the historical todo bodies intact). Sync the tracked copy after editing the plan.
+  Must NOT do: do not change behaviour of any function beyond the layering move and item (c); do not weaken or drop a test; keep the count at 240; never stage `tz.md`; no new U+2014 em dash; do not touch transports or protocol handler plists.
+  Closes: F2 round-2 must-fix 1-2; F4 round-2 follow-up rows 8-10
+  Parallelization: Wave 7 | Blocked by: 1-7 | Blocks: 8
+  References: `a2ui-core.el:1-30` and `:875-935`, `a2ui-render.el:214-235` and `:568-600`, `docs/templates.md:110-125`, `docs/superpowers/specs/2026-12-12-a2ui-el-design.md:120-140` and `:290-310`, `.omo/evidence/verify-F2-a2ui-r15-templates.md`, `.omo/evidence/verify-F4-a2ui-r15-templates.md`
+  Acceptance criteria (agent-executable): `rm -f *.elc test/*.elc; emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile a2ui-core.el` exit 0, no output; the six-file compile gate exit 0, no output; `checkdoc` silent on a2ui.el, a2ui-core.el, a2ui-render.el, a2ui-widgets.el; `./test/run-tests.sh 2>&1 | tail -3` -> `Ran 240 tests, 240 results as expected, 0 unexpected`; `grep -n "Tabs" docs/templates.md` still no template claim; `diff <(tail -n +9 docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md) .omo/plans/a2ui-r15-templates.md` empty.
+  Commit: Y | `refactor(core): move the instance key helpers into core and align the remaining wording`
+  Recommended task executor category: deep-low - a small move plus doc correction with compile-order proof.
 
 ## Final verification wave
 

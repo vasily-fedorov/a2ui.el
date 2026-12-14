@@ -1968,7 +1968,7 @@ keys are sorted deterministically so the choice is stable."
                  (push key found)))
              (a2ui--surface-regions surface))
     (car (sort found (lambda (a b)
-                        (string< (format "%S" a) (format "%S" b)))))))
+                       (string< (format "%S" a) (format "%S" b)))))))
 
 (ert-deftest a2ui-template-instance-regions ()
   ;; One component description rendered per array element must own one
@@ -2042,6 +2042,7 @@ keys are sorted deterministically so the choice is stable."
     (with-current-buffer buffer
       (should b-key)
       (should (equal (nth 0 b-key) "b"))
+      (should (equal (nth 2 b-key) (a2ui--instance-key "root")))
       (should (a2ui--node-region surface b-key))
       (should (equal (a2ui--node-region surface "b")
                      (a2ui--node-region surface b-key)))

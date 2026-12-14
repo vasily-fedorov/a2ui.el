@@ -877,6 +877,25 @@ the caller."
     into)
    (t into)))
 
+(defun a2ui--instance-key (id &optional context container)
+  "Return the instance key of component ID at CONTEXT and optionally CONTAINER.
+A key is (ID CONTEXT CONTAINER-KEY), where ID is the component id,
+CONTEXT is the iterator path or nil, and CONTAINER-KEY is the key of
+the enclosing node or nil at the root.  ID may already be a key,
+which is then returned unchanged; every entry point normalizes
+through here."
+  (if (and (consp id) (stringp (car id)))
+      id
+    (list id context container)))
+
+(defun a2ui--instance-context (key)
+  "Return the iterator path of instance KEY, or nil."
+  (nth 1 key))
+
+(defun a2ui--instance-container (key)
+  "Return the container key of instance KEY, or nil."
+  (nth 2 key))
+
 (defun a2ui--binding-matches-p (pointer path)
   "Return non-nil when a binding on PATH answers a change at POINTER.
 A binding below POINTER also matches, and POINTER at the root

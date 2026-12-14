@@ -116,8 +116,12 @@ the enclosing node or nil at the root. `a2ui--instance-key` takes
 `(id &optional context container)` and normalizes either a bare id or
 an existing key, so every entry point accepts both. Helpers
 `a2ui--instance-context` and `a2ui--instance-container` read the
-second and third elements. A static node is `(id nil nil)`, which keeps
-the ordinary, non-template surface reachable exactly as before.
+second and third elements. The root static node is `(id nil nil)`; a
+non-root static node is `(id nil CONTAINER-KEY)`, where CONTAINER-KEY is
+the key of its enclosing node (the children `a` and `b` of `root` are
+keyed `("a" nil ("root" nil nil))` and `("b" nil ("root" nil nil))`).
+Either way the ordinary, non-template surface stays reachable by bare
+id exactly as before.
 
 CONTAINER-KEY is what separates two different template containers that
 share the same child id and array path: two `List`s both templated on

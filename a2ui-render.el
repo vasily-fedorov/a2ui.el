@@ -211,25 +211,6 @@ matters while the user is typing in a field."
      ((string-match-p "standard" catalog) (list a2ui-catalog-extensions))
      (t (list a2ui-catalog-extensions a2ui-catalog-standard)))))
 
-(defun a2ui--instance-key (id &optional context container)
-  "Return the instance key of component ID rendered at CONTEXT.
-A key is (ID CONTEXT CONTAINER-KEY), where ID is the component id,
-CONTEXT is the iterator path or nil, and CONTAINER-KEY is the key of
-the enclosing node or nil at the root.  ID may already be a key,
-which is then returned unchanged; every entry point normalizes
-through here."
-  (if (and (consp id) (stringp (car id)))
-      id
-    (list id context container)))
-
-(defun a2ui--instance-context (key)
-  "Return the iterator path of instance KEY, or nil."
-  (nth 1 key))
-
-(defun a2ui--instance-container (key)
-  "Return the container key of instance KEY, or nil."
-  (nth 2 key))
-
 (defvar a2ui--current-instance nil
   "Instance key of the node being rendered.")
 
@@ -579,7 +560,9 @@ smallest start position and then by the full key text."
     (cond
      ((and (consp direct-region)
            (markerp (car direct-region))
-           (marker-position (car direct-region)))
+           (marker-position (car direct-region))
+           (markerp (cdr direct-region))
+           (marker-position (cdr direct-region)))
       direct)
      ((stringp instance)
       (maphash
@@ -814,7 +797,7 @@ region.  The current surface and connection are bound here, because
 widget callbacks and timers reach this function outside a full
 render."
   (let* ((key (a2ui--resolve-instance surface instance))
-         (region (a2ui--node-region surface instance)))
+         (region (a2ui--node-region surface key)))
     (if (null region)
         (progn (a2ui--redraw-surface surface) t)
       (let ((inhibit-read-only t)

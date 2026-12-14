@@ -126,9 +126,13 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
   components      ; hash id -> IR-узел
   root            ; id корневого компонента
   data            ; hash-таблица / alist, корень data model
-  regions         ; hash component-id -> (start . end) маркеров
-  order           ; порядок узлов для отладки
-  focus           ; (component-id . point-offset), восстанавливается после перерисовки)
+  regions         ; hash ключ экземпляра (ID CONTEXT CONTAINER-KEY) -> (start . end) маркеров
+  instance-parents ; hash ключ экземпляра -> ключ родительского экземпляра
+  templates       ; hash ключ контейнера -> разрешённый путь массива
+  rendered        ; hash (не используется)
+  pending         ; поверхность создана до createSurface
+  section         ; (start . end) маркеров секции поверхности
+  generation)     ; номер поколения поверхности для изоляции widget-state
 ```
 
 ### IR-узел
@@ -290,7 +294,9 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 - Для каждого отрисованного узла в `regions` хранятся маркеры `(start . end)`.
   Ключ это трёхэлементный список `(component-id iterator-path container)`:
   id компонента, путь итератора (data path) или nil и ключ объемлющего узла
-  или nil у корня. У статического узла путь и контейнер равны nil. Контейнер
+  или nil у корня. У корневого статического узла путь и контейнер равны nil;
+  у некорневого статического узла путь равен nil, а контейнер это ключ
+  объемлющего узла. Контейнер
   в ключе нужен, чтобы два разных шаблонных контейнера с одинаковыми id
   дочернего компонента и путём массива не сталкивались на одном регионе.
 - `updateComponents`: грязные = изменённые узлы ∪ их предки. Перерисовывается самый
