@@ -211,14 +211,24 @@ matters while the user is typing in a field."
      ((string-match-p "standard" catalog) (list a2ui-catalog-extensions))
      (t (list a2ui-catalog-extensions a2ui-catalog-standard)))))
 
-(defun a2ui--instance-key (id &optional context)
+(defun a2ui--instance-key (id &optional context container)
   "Return the instance key of component ID rendered at CONTEXT.
-A key is (ID . CONTEXT), so a static node is (ID . nil).  ID may
-already be a key, which is then returned unchanged; every entry
-point normalizes through here."
+A key is (ID CONTEXT CONTAINER-KEY), where ID is the component id,
+CONTEXT is the iterator path or nil, and CONTAINER-KEY is the key of
+the enclosing node or nil at the root.  ID may already be a key,
+which is then returned unchanged; every entry point normalizes
+through here."
   (if (and (consp id) (stringp (car id)))
       id
-    (cons id context)))
+    (list id context container)))
+
+(defun a2ui--instance-context (key)
+  "Return the iterator path of instance KEY, or nil."
+  (nth 1 key))
+
+(defun a2ui--instance-container (key)
+  "Return the container key of instance KEY, or nil."
+  (nth 2 key))
 
 (defvar a2ui--current-instance nil
   "Instance key of the node being rendered.")
@@ -246,7 +256,7 @@ CONNECTION reports render failures, and CONTEXT-PATH is the iterator
 path of the node, if any.  The return value is the recorded marker
 pair for the node."
   (let* ((start (copy-marker (point) nil))
-         (key (a2ui--instance-key id context-path))
+         (key (a2ui--instance-key id context-path a2ui--instance-parent))
          (node (gethash (car key) (a2ui--surface-components surface))))
     (when a2ui--instance-parent
       (puthash key a2ui--instance-parent
@@ -328,6 +338,8 @@ iterator path the children are resolved against."
   "Render SURFACE at point."
   (let ((a2ui--current-surface surface)
         (a2ui--current-indent 0)
+        (a2ui--current-instance nil)
+        (a2ui--instance-parent nil)
         (start (copy-marker (point) nil)))
     (clrhash (a2ui--surface-regions surface))
     (clrhash (a2ui--surface-instance-parents surface))
@@ -553,12 +565,49 @@ descendants."
     (seq-filter (lambda (id) (not (a2ui--has-dirty-ancestor parents id ids)))
                 ids)))
 
+(defun a2ui--resolve-instance (surface instance)
+  "Return the region-table key that names INSTANCE in SURFACE.
+INSTANCE may be an instance key or a bare component id.  A bare id
+uses its exact normalized key when that key is recorded, otherwise
+it names the first rendered instance of that component, chosen by
+smallest start position and then by the full key text."
+  (let* ((direct (a2ui--instance-key instance))
+         (regions (a2ui--surface-regions surface))
+         (direct-region (gethash direct regions))
+         (found nil)
+         (best-start nil))
+    (cond
+     ((and (consp direct-region)
+           (markerp (car direct-region))
+           (marker-position (car direct-region)))
+      direct)
+     ((stringp instance)
+      (maphash
+       (lambda (key region)
+         (let ((start (and (consp region)
+                           (markerp (car region))
+                           (marker-position (car region)))))
+           (when (and (stringp (car key))
+                      (equal (car key) instance)
+                      start
+                      (or (null found)
+                          (< start best-start)
+                          (and (= start best-start)
+                               (string< (format "%S" key)
+                                        (format "%S" found)))))
+             (setq found key
+                   best-start start))))
+       regions)
+      (or found direct))
+     (t direct))))
+
 (defun a2ui--node-region (surface instance)
   "Return the (START . END) marker pair recorded for INSTANCE in SURFACE.
 INSTANCE is an instance key or a bare component id, which names the
-static instance (ID . nil).  The marker pair is nil when the node
+static instance when present or otherwise the first rendered
+instance of that component.  The marker pair is nil when the node
 was never rendered."
-  (let ((region (gethash (a2ui--instance-key instance)
+  (let ((region (gethash (a2ui--resolve-instance surface instance)
                          (a2ui--surface-regions surface))))
     (and region
          (marker-position (car region))
@@ -571,18 +620,24 @@ KEY is the instance key of the node and OFFSET is the point offset
 into its region.  Typed text carries no `a2ui-node' property, so the
 smallest region containing point is the fallback."
   (let* ((surface (or surface a2ui--current-surface))
-         (key (a2ui--instance-key
-               (or (get-text-property (point) 'a2ui-instance)
-                   (get-text-property (point) 'a2ui-node))))
-         (region (gethash key (a2ui--surface-regions surface))))
+         (prop (or (get-text-property (point) 'a2ui-instance)
+                   (get-text-property (point) 'a2ui-node)))
+         (key (and prop (a2ui--instance-key prop)))
+         (region (and key (gethash key (a2ui--surface-regions surface)))))
+    (when (and region
+               (or (null (marker-position (car region)))
+                   (null (marker-position (cdr region)))))
+      (setq region nil))
     (maphash (lambda (candidate candidate-region)
                (let ((start (marker-position (car candidate-region)))
                      (end (marker-position (cdr candidate-region))))
                  (when (and start end (<= start (point)) (< (point) end)
                             (or (null region)
-                                (< (- end start)
-                                   (- (marker-position (cdr region))
-                                      (marker-position (car region))))))
+                                (let ((current-start (marker-position (car region)))
+                                      (current-end (marker-position (cdr region))))
+                                  (and current-start current-end
+                                       (< (- end start)
+                                          (- current-end current-start))))))
                    (setq key candidate
                          region candidate-region))))
              (a2ui--surface-regions surface))
@@ -605,9 +660,10 @@ smallest region containing point is the fallback."
   "Return the instance ancestor keys of KEY in SURFACE, nearest first.
 Stops at a cycle so malformed input cannot hang."
   (let* ((parents (a2ui--surface-instance-parents surface))
+         (normalized (a2ui--instance-key key))
          (result nil)
-         (current (gethash (a2ui--instance-key key) parents))
-         (seen (list key)))
+         (current (gethash normalized parents))
+         (seen (list normalized)))
     (while (and current (not (member current seen)))
       (push current result)
       (push current seen)
@@ -636,16 +692,21 @@ counts as an infinite deficit rather than as one to skip."
 (defun a2ui--purge-descendant-instances (surface key)
   "Forget every instance of SURFACE below instance KEY.
 A removed template item must not leave a region, a parent entry or a
-template record behind, or a later patch aims at a phantom."
-  (let ((doomed nil)
+template record behind, or a later patch aims at a phantom.  KEY is
+normalized first and is never removed itself."
+  (let ((key (a2ui--instance-key key))
+        (doomed nil)
         (regions (a2ui--surface-regions surface)))
-    (maphash (lambda (candidate _region)
-               (when (and (not (equal candidate key))
-                          (member key (a2ui--instance-ancestors
-                                       surface candidate)))
-                 (push candidate doomed)))
-             regions)
-    (dolist (candidate doomed)
+    (dolist (table (list regions
+                         (a2ui--surface-instance-parents surface)
+                         (a2ui--surface-templates surface)))
+      (maphash (lambda (candidate _value)
+                 (when (and (not (equal candidate key))
+                            (member key (a2ui--instance-ancestors
+                                         surface candidate)))
+                   (push candidate doomed)))
+               table))
+    (dolist (candidate (seq-uniq doomed))
       (remhash candidate regions)
       (remhash candidate (a2ui--surface-instance-parents surface))
       (remhash candidate (a2ui--surface-templates surface)))))
@@ -662,19 +723,24 @@ Ordered by region start, so patching them is deterministic."
              (a2ui--surface-regions surface))
     (mapcar #'car
             (sort keys (lambda (a b)
-                         (< (marker-position (car (cdr a)))
-                            (marker-position (car (cdr b)))))))))
+                         (let ((sa (or (marker-position (car (cdr a)))
+                                       most-positive-fixnum))
+                               (sb (or (marker-position (car (cdr b)))
+                                       most-positive-fixnum)))
+                           (cond ((/= sa sb) (< sa sb))
+                                 (t (string< (format "%S" (car a))
+                                             (format "%S" (car b)))))))))))
 
 (defun a2ui--dirty-instance-keys (surface ids)
   "Return the instance keys of SURFACE to repaint for dirty component IDS.
 A component with no recorded instance answers as its static key
-\(ID . nil), so a surface that was never rendered still reaches
+\(ID nil nil), so a surface that was never rendered still reaches
 `a2ui--patch-node' and its whole-surface fallback.  A component that
 does have regions contributes exactly those keys."
   (let ((keys nil))
     (dolist (id ids)
       (setq keys (append keys (or (a2ui--instance-keys surface (list id))
-                                  (list (cons id nil))))))
+                                  (list (a2ui--instance-key id))))))
     keys))
 
 (defun a2ui--instance-ancestor-p (surface key candidates)
@@ -708,10 +774,13 @@ deterministic for the keys that can be patched in place."
           (lambda (a b)
             (let ((sa (funcall start a))
                   (sb (funcall start b)))
-              (cond ((and sa sb) (< sa sb))
+              (cond ((and sa sb)
+                     (or (< sa sb)
+                         (and (= sa sb)
+                              (string< (format "%S" a) (format "%S" b)))))
                     (sa t)
                     (sb nil)
-                    (t (string< (car a) (car b)))))))))
+                    (t (string< (format "%S" a) (format "%S" b)))))))))
 
 (defun a2ui--template-containers (surface paths)
   "Return the container keys of SURFACE that PATHS reshape.
@@ -744,8 +813,8 @@ back to redrawing the whole surface when the node has no recorded
 region.  The current surface and connection are bound here, because
 widget callbacks and timers reach this function outside a full
 render."
-  (let* ((key (a2ui--instance-key instance))
-         (region (a2ui--node-region surface key)))
+  (let* ((key (a2ui--resolve-instance surface instance))
+         (region (a2ui--node-region surface instance)))
     (if (null region)
         (progn (a2ui--redraw-surface surface) t)
       (let ((inhibit-read-only t)
@@ -757,8 +826,11 @@ render."
         (delete-region start end)
         (a2ui--widget-reset)
         (remhash key (a2ui--surface-regions surface))
+        (remhash key (a2ui--surface-templates surface))
         (a2ui--purge-descendant-instances surface key)
-        (a2ui--render-node a2ui--current-connection surface (car key) (cdr key))
+        (let ((a2ui--instance-parent (a2ui--instance-container key)))
+          (a2ui--render-node a2ui--current-connection surface
+                             (car key) (a2ui--instance-context key)))
         (widget-setup)
         (a2ui--repair-region-ends surface key (point))
         t))))

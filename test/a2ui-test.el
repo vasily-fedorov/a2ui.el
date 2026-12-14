@@ -1059,7 +1059,7 @@ through `a2ui-apply-result', so tests must do both."
          (end (with-current-buffer dead (copy-marker 1))))
     (kill-buffer dead)
     (should-not (marker-position end))
-    (puthash (cons "root" nil) (cons (copy-marker 1) end)
+    (puthash (a2ui--instance-key "root") (cons (copy-marker 1) end)
              (a2ui--surface-regions surface))
     (with-temp-buffer
       (insert "abcdef")
@@ -1950,9 +1950,25 @@ put JSON null into the model: `updateDataModel' deletes the key."
         (insert "hi")
         (goto-char (widget-field-start field))
         (should-not (get-text-property (point) 'a2ui-node))
-        (should (equal (a2ui--node-containing-point surface) (cons "root" nil)))))))
+        (should (equal (a2ui--node-containing-point surface)
+                       (a2ui--instance-key "root")))))))
 
 ;;; Template instance identity
+
+(defun a2ui-test--key-for (surface id context)
+  "Return the instance key of SURFACE for component ID at CONTEXT.
+Scans `a2ui--surface-regions' because the container part of the key
+comes from the render tree, which tests should not hard-code.  The
+keys are sorted deterministically so the choice is stable."
+  (let ((found nil))
+    (maphash (lambda (key _region)
+               (when (and (stringp (car key))
+                          (equal (nth 0 key) id)
+                          (equal (nth 1 key) context))
+                 (push key found)))
+             (a2ui--surface-regions surface))
+    (car (sort found (lambda (a b)
+                        (string< (format "%S" a) (format "%S" b)))))))
 
 (ert-deftest a2ui-template-instance-regions ()
   ;; One component description rendered per array element must own one
@@ -1964,13 +1980,17 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (dolist (path '("/items/0" "/items/1" "/items/2"))
-      (let* ((region (a2ui--node-region surface (cons "row" path)))
+      (let* ((key (a2ui-test--key-for surface "row" path))
+             (region (and key (a2ui--node-region surface key)))
              (covered (and region
                            (with-current-buffer buffer
                              (string-trim
                               (buffer-substring-no-properties
                                (marker-position (car region))
                                (marker-position (cdr region))))))))
+        (should key)
+        (should (equal (nth 0 key) "row"))
+        (should (equal (nth 1 key) path))
         (should region)
         (should (equal covered
                        (nth (cl-position path '("/items/0" "/items/1" "/items/2")
@@ -1987,32 +2007,44 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (buffer (nth 1 result))
          (surface (nth 2 result))
          (regions (a2ui--surface-regions surface))
-         (templates (a2ui--surface-templates surface)))
+         (templates (a2ui--surface-templates surface))
+         (cell-key (a2ui-test--key-for surface "cell" "/outer/0/inner/0"))
+         (root-key (a2ui-test--key-for surface "root" nil))
+         (inner-key (a2ui-test--key-for surface "inner-list" "/outer/0")))
     (with-current-buffer buffer
       (should (string-match-p "A1" (buffer-string))))
-    (should (gethash (cons "cell" "/outer/0/inner/0") regions))
-    (should (equal (gethash (cons "root" nil) templates) "/outer"))
-    (should (equal (gethash (cons "inner-list" "/outer/0") templates)
-                   "/outer/0/inner"))
+    (should cell-key)
+    (should (equal (nth 0 cell-key) "cell"))
+    (should (equal (nth 1 cell-key) "/outer/0/inner/0"))
+    (should (gethash cell-key regions))
+    (should root-key)
+    (should (equal (gethash root-key templates) "/outer"))
+    (should inner-key)
+    (should (equal (nth 0 inner-key) "inner-list"))
+    (should (equal (nth 1 inner-key) "/outer/0"))
+    (should (equal (gethash inner-key templates) "/outer/0/inner"))
     ;; The unresolved shapes must not exist: `inner/0' is what the raw
     ;; pointer produced, and `nil/0' is what a nil template path gives.
-    (should-not (gethash (cons "cell" "inner/0") regions))
+    (should-not (a2ui-test--key-for surface "cell" "inner/0"))
     (let ((keys nil))
       (maphash (lambda (key _value) (push (format "%s" key) keys)) regions)
       (maphash (lambda (key _value) (push (format "%s" key) keys)) templates)
       (should-not (cl-some (lambda (key) (string-match-p "nil/0" key)) keys)))))
 
 (ert-deftest a2ui-static-region-addressable-by-id ()
-  ;; A static node keeps `(id . nil)' as its key, and both entry points
+  ;; A static node is keyed with its container, and both entry points
   ;; must still accept the bare id.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
          (buffer (nth 1 result))
-         (surface (nth 2 result)))
+         (surface (nth 2 result))
+         (b-key (a2ui-test--key-for surface "b" nil)))
     (with-current-buffer buffer
-      (should (a2ui--node-region surface (cons "b" nil)))
+      (should b-key)
+      (should (equal (nth 0 b-key) "b"))
+      (should (a2ui--node-region surface b-key))
       (should (equal (a2ui--node-region surface "b")
-                     (a2ui--node-region surface (cons "b" nil))))
+                     (a2ui--node-region surface b-key)))
       (should (a2ui--patch-node surface "b"))
       (should (string-match-p "two" (buffer-string)))
       (should (string-match-p "one" (buffer-string))))))
@@ -2026,10 +2058,12 @@ put JSON null into the model: `updateDataModel' deletes the key."
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
          (conn (nth 0 result))
          (buffer (nth 1 result))
-         (surface (nth 2 result)))
+         (surface (nth 2 result))
+         (row-key (a2ui-test--key-for surface "row" "/items/0")))
     (with-current-buffer buffer
+      (should row-key)
       (let ((start (marker-position
-                    (car (a2ui--node-region surface (cons "row" "/items/0"))))))
+                    (car (a2ui--node-region surface row-key)))))
         ;; Rendered text is read-only chrome, so the mark needs both
         ;; bindings; the probe must not look like a user edit.
         (let ((inhibit-modification-hooks t)
@@ -2058,7 +2092,10 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (a2ui-test--apply
        conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"},{\"name\":\"delta\"}]}}")
       (should (string-match-p "delta" (buffer-string)))
-      (should (a2ui--node-region surface (cons "row" "/items/3")))
+      (let ((grew (a2ui-test--key-for surface "row" "/items/3")))
+        (should grew)
+        (should (equal (nth 1 grew) "/items/3"))
+        (should (a2ui--node-region surface grew)))
       (should (= (length (a2ui--instance-keys surface '("row"))) 4))
       (should (= (how-many rows (point-min) (point-max)) 4))
       (a2ui-test--apply
@@ -2067,8 +2104,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should (= (how-many rows (point-min) (point-max)) 2))
       (should-not (string-match-p "gamma" (buffer-string)))
       (should-not (string-match-p "delta" (buffer-string)))
-      (should-not (gethash (cons "row" "/items/2")
-                           (a2ui--surface-regions surface)))
+      (should-not (a2ui-test--key-for surface "row" "/items/2"))
       (a2ui-test--apply
        conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
       (should (string-match-p "BETA2" (buffer-string)))
@@ -2081,9 +2117,13 @@ put JSON null into the model: `updateDataModel' deletes the key."
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
-         (surface (nth 2 result)))
+         (surface (nth 2 result))
+         (row-key (a2ui-test--key-for surface "row" "/items/1")))
+    (should row-key)
+    (should (equal (nth 0 row-key) "row"))
+    (should (equal (nth 1 row-key) "/items/1"))
     (should (equal (a2ui--referencing-instances surface "/items/1/name")
-                   (list (cons "row" "/items/1"))))
+                   (list row-key)))
     (should (equal (a2ui-bindings-referencing surface "/items/1/name")
                    '("row")))
     ;; A container path names every instance of the template.
@@ -2101,7 +2141,8 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let* ((region (a2ui--node-region surface (cons "row" "/items/1")))
+      (let* ((region (a2ui--node-region
+                      surface (a2ui-test--key-for surface "row" "/items/1")))
              (start (marker-position (car region)))
              (end (marker-position (cdr region)))
              ;; Row 1's field, named by position rather than by the
@@ -2138,6 +2179,110 @@ put JSON null into the model: `updateDataModel' deletes the key."
         (should (<= (marker-position (car region)) (point) end))
         (should-not (condition-case nil (progn (insert "d") nil) (error t)))
         (should (equal (widget-value field) "abcdbeta"))))))
+
+(ert-deftest a2ui-template-two-containers-share-template ()
+  ;; Two containers using the same child component and the same array
+  ;; path must not collapse onto one key: the container is part of the
+  ;; identity, so all four rendered rows keep their own region and each
+  ;; container's second row follows the model.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"l1\",\"l2\"]}},{\"id\":\"l1\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"l2\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"a\"},{\"name\":\"b\"}]}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (row-keys nil)
+         (covers (lambda ()
+                   (sort (mapcar
+                          (lambda (key)
+                            (let ((region (gethash key
+                                                   (a2ui--surface-regions
+                                                    surface))))
+                              (with-current-buffer buffer
+                                (string-trim
+                                 (buffer-substring-no-properties
+                                  (marker-position (car region))
+                                  (marker-position (cdr region)))))))
+                          row-keys)
+                         #'string<))))
+    (maphash (lambda (key _region)
+               (when (equal (nth 0 key) "row")
+                 (push key row-keys)))
+             (a2ui--surface-regions surface))
+    (should (= (length row-keys) 4))
+    (should (= (length (delete-dups (copy-sequence row-keys))) 4))
+    (should (equal (funcall covers) '("a" "a" "b" "b")))
+    (with-current-buffer buffer
+      ;; The two containers must produce different keys for the same path.
+      (should (= (length (delete-dups
+                          (mapcar (lambda (key) (format "%S" (nth 1 key)))
+                                  row-keys)))
+                 2))
+      (should (= (length (delete-dups
+                          (mapcar (lambda (key) (format "%S" (nth 2 key)))
+                                  row-keys)))
+                 2))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"B2\"}}")
+      (should (equal (funcall covers) '("B2" "B2" "a" "a")))
+      (should (= (a2ui-test--occurrences "B2" (buffer-string)) 2)))))
+
+(ert-deftest a2ui-patch-clears-stale-template-record ()
+  ;; Replacing a template container with a static Column must forget
+  ;; the container's template record, or a later array update patches a
+  ;; component that no longer renders the template.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"}]}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (list-key (a2ui-test--key-for surface "list" nil)))
+    (should list-key)
+    (should (gethash list-key (a2ui--surface-templates surface)))
+    (with-current-buffer buffer
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"list\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"static\"]}},{\"id\":\"static\",\"component\":\"Text\",\"text\":\"done\"}]}}")
+      (should (string-match-p "done" (buffer-string)))
+      (should-not (gethash list-key (a2ui--surface-templates surface)))
+      (let ((stale nil))
+        (maphash (lambda (key _path)
+                   (when (equal (nth 0 key) "list")
+                     (setq stale t)))
+                 (a2ui--surface-templates surface))
+        (should-not stale))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"gamma\"}]}}")
+      (should (= (a2ui-test--occurrences "done" (buffer-string)) 1))
+      (should-not (string-match-p "gamma" (buffer-string))))))
+
+(ert-deftest a2ui-save-focus-ignores-dead-marker-region ()
+  ;; A region table entry whose marker has no position must not make
+  ;; `a2ui--save-focus' compare nil as a number.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (dead (generate-new-buffer " *a2ui-dead*"))
+         (dead-start (with-current-buffer dead (copy-marker 1)))
+         (dead-end (with-current-buffer dead (copy-marker 2))))
+    (kill-buffer dead)
+    (should-not (marker-position dead-start))
+    (should-not (marker-position dead-end))
+    (let ((live (a2ui-test--key-for surface "a" nil)))
+      (should live)
+      (puthash (a2ui--instance-key "ghost")
+               (cons dead-start dead-end)
+               (a2ui--surface-regions surface))
+      (puthash (a2ui--instance-key "ghost2")
+               (cons (car (gethash live (a2ui--surface-regions surface)))
+                     dead-end)
+               (a2ui--surface-regions surface))
+      (with-current-buffer buffer
+        (goto-char (car (a2ui--node-region surface live)))
+        (let ((mark (a2ui--save-focus surface)))
+          (should mark)
+          (should (stringp (car (car mark)))))))))
 
 ;;; Streaming parsers
 

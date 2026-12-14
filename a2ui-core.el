@@ -888,13 +888,13 @@ matches every binding, which is what a whole-model update means."
 
 (defun a2ui--referencing-instances (surface pointer)
   "Return the instance keys of SURFACE whose bindings answer POINTER.
-A key is (COMPONENT-ID . ITERATOR-PATH) and a relative binding is
-resolved against that path, so the `name' binding of the instance at
+A key is (COMPONENT-ID CONTEXT CONTAINER-KEY) and a relative binding
+is resolved against CONTEXT, so the `name' binding of the instance at
 `/items/1' answers a change at `/items/1/name'.  A component with no
-recorded instance answers as its static key (ID . nil), so a surface
-that was never rendered still names its matches.  The result is
-ordered by region start, then by component id for the keys that have
-no region."
+recorded instance answers as its static key from `a2ui--instance-key',
+so a surface that was never rendered still names its matches.  The
+result is ordered by region start, then by the full key for equal or
+missing starts."
   (let ((regions (a2ui--surface-regions surface))
         (components (a2ui--surface-components surface))
         (rendered (make-hash-table :test #'equal))
@@ -905,7 +905,7 @@ no region."
        (let ((bindings
               (a2ui--collect-bindings
                (a2ui--node-props (gethash (car key) components))
-               (cdr key) nil)))
+               (a2ui--instance-context key) nil)))
          (when (seq-some (lambda (binding)
                            (a2ui--binding-matches-p pointer (car binding)))
                          bindings)
@@ -918,7 +918,7 @@ no region."
            (when (seq-some (lambda (binding)
                              (a2ui--binding-matches-p pointer (car binding)))
                            bindings)
-             (push (cons (cons id nil) nil) matched)))))
+             (push (cons (a2ui--instance-key id) nil) matched)))))
      components)
     (mapcar
      #'car
@@ -928,26 +928,26 @@ no region."
                    (sb (cdr b)))
                (cond ((and sa sb)
                       (or (< sa sb)
-                          (and (= sa sb) (string< (car (car a)) (car (car b))))))
+                          (and (= sa sb)
+                               (string< (format "%S" (car a))
+                                        (format "%S" (car b))))))
                      (sa t)
                      (sb nil)
-                     (t (string< (car (car a)) (car (car b)))))))))))
+                     (t (string< (format "%S" (car a))
+                                 (format "%S" (car b)))))))))))
 
 (defun a2ui-bindings-referencing (surface pointer)
   "Return component ids of SURFACE whose properties bind to POINTER.
 A binding below POINTER also matches, so updating \"/user\" refreshes
 a component bound to \"/user/name\".  A relative binding inside a
 template matches through the iterator path of its instance."
-  (let ((result nil)
-        (prefix (if (member pointer '("" "/")) "" pointer)))
+  (let ((result nil))
     (maphash
      (lambda (id node)
        (let ((bindings (a2ui--collect-bindings (a2ui--node-props node) nil nil)))
          (when (seq-some
                 (lambda (binding)
-                  (or (equal prefix "")
-                      (equal (car binding) pointer)
-                      (string-prefix-p (concat prefix "/") (car binding))))
+                  (a2ui--binding-matches-p pointer (car binding)))
                 bindings)
            (push id result))))
      (a2ui--surface-components surface))

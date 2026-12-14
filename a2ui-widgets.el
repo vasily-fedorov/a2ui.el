@@ -552,10 +552,8 @@ component id is accepted too and matches every instance of it."
             ;; must not count as a match, or every keystroke would
             ;; rebuild the field it came from.
             (when (or (and force
-                           (or (equal key force)
-                               (and (stringp force) (equal (car key) force))
-                               (and (consp force)
-                                    (equal key (a2ui--instance-key force)))))
+                           (or (and (stringp force) (equal (car key) force))
+                               (equal key (a2ui--instance-key force))))
                       (not (equal key active)))
               (a2ui--patch-node surface key)))
         (when (marker-buffer mark)
@@ -760,7 +758,7 @@ CONTEXT and SURFACE resolve the bindings."
           ;; The buttons are clicked long after this render, when
           ;; `a2ui--current-instance' is no longer bound; the key has to
           ;; be closed over here to name this instance there.
-          (key (a2ui--instance-key (a2ui--node-id node) context))
+          (key a2ui--current-instance)
           ;; Widget actions re-run the closure of the render that
           ;; created them, so a captured value would repeat the first
           ;; increment on every later press.  Read the model instead.
@@ -776,17 +774,17 @@ CONTEXT and SURFACE resolve the bindings."
      (widget-create 'push-button
                     :tag "−"
                     :help-echo "Decrease"
-                     :action (lambda (&rest _)
-                               ;; FORCE-KEY repaints this instance,
-                               ;; because the readout is the only
-                               ;; visible state.
-                               (let ((inhibit-read-only t))
-                                 (a2ui--write-path path
-                                                   (funcall clamp
-                                                            (- (funcall live)
-                                                               step))
-                                                   surface
-                                                   key))))
+                    :action (lambda (&rest _)
+                              ;; FORCE-KEY repaints this instance,
+                              ;; because the readout is the only
+                              ;; visible state.
+                              (let ((inhibit-read-only t))
+                                (a2ui--write-path path
+                                                  (funcall clamp
+                                                           (- (funcall live)
+                                                              step))
+                                                  surface
+                                                  key))))
      (a2ui--insert-chrome
       (format " %s/%s " (funcall clamp (funcall live))
               (max minimum maximum))
@@ -794,14 +792,14 @@ CONTEXT and SURFACE resolve the bindings."
      (widget-create 'push-button
                     :tag "+"
                     :help-echo "Increase"
-                     :action (lambda (&rest _)
-                               (let ((inhibit-read-only t))
-                                 (a2ui--write-path path
-                                                   (funcall clamp
-                                                            (+ (funcall live)
-                                                               step))
-                                                   surface
-                                                   key))))
+                    :action (lambda (&rest _)
+                              (let ((inhibit-read-only t))
+                                (a2ui--write-path path
+                                                  (funcall clamp
+                                                           (+ (funcall live)
+                                                              step))
+                                                  surface
+                                                  key))))
      nil)))
 
 (a2ui-register-component
