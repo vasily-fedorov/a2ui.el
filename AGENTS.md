@@ -123,4 +123,4 @@ uv run --with 'mcp<2' python -m server --transport stdio
 | user-facing commands and key bindings | `a2ui.el` |
 | how to test, and what is not covered | `docs/testing.md` |
 | what was measured end to end | `docs/e2e-report.md` |
-| why a list or tab template does not update in place | `docs/templates.md` |
+| why a list or tab template keys regions by instance | `docs/templates.md` |

@@ -1,0 +1,238 @@
+> **Tracked copy.** This file is the committed copy of
+> `.omo/plans/a2ui-r15-templates.md`. The `.omo/` directory is gitignored, so the
+> original does not travel with a clone; this copy does. `$ulw-execute` reads the
+> `.omo` file, not this one, so keep the two in step when the plan changes.
+
+# a2ui-r15-templates - Work Plan
+
+## TL;DR (For humans)
+
+**Who this is for and what changes for them:** anyone who points `a2ui.el` at an agent that answers with a list built from a template (search results, an editable list, a settings form). Today such a list draws once and then silently stops following the model. After this work, changing one row updates that row and nothing else, adding or removing rows does the right thing, and the text you are typing in one row survives a refresh of another.
+
+**What you'll get:** the renderer learns that one component description can appear many times, and remembers which appearance is which. The list also stops losing rows on refresh, nested lists bind to the right item, and the documentation that currently calls this a known limitation is corrected.
+
+**Why this approach:** the renderer already carries the per-item path through rendering and already records, for every binding, which path it points at. The only thing missing is identity: regions, focus and the binding match are keyed by component id alone, so three appearances of the same id fight over one slot. We give every appearance a key, `(component-id . iterator-path)`, and leave static surfaces on the same key with an empty path, so the ordinary case behaves exactly as before.
+
+**What it will NOT do:** no transport change, no protocol change, no new dependency, no public API rename, no new widget, and no change to how component updates merge (removing a component from a payload still deletes nothing).
+
+**Effort:** Large
+**Risk:** Medium - the key change runs through the two behaviours earlier fixes paid for: text being typed in a field must survive, and a slider readout must repaint.
+**Decisions to sanity-check:** the instance key is a cons, not a compound string; focus keeps `a2ui-node` as the bare id and adds `a2ui-instance` for the key; the public binding lookup keeps returning ids while a new internal one returns keys; a changed path that equals or contains a template's array path repaints the whole container, everything deeper repaints one instance.
+
+Your next move: approve and run this with `$ulw-execute`, or ask for a high-accuracy review first. Full execution detail follows below.
+
+---
+
+> TL;DR (machine): Large, Medium. Rekey regions/focus/patches from component id to (id . iterator-path); resolved template paths; instance-aware binding match; container repaint on array change; docs corrected. 5 implementation todos in 4 waves + F1-F4.
+
+## Scope
+
+### Affected user and ideal state
+
+**Affected user:** three, one defect.
+
+1. A person using `a2ui.el` against an agent whose `List`/`Row` children come from a template (search results, an editable list, a settings form). Today the list renders once and then silently stops tracking the model; a later per-item update changes nothing on screen, and a refresh of one row can destroy text being typed in another.
+2. An agent or server author implementing the A2UI spec's relative `context-path` inside a template. Their per-item update is accepted by the protocol and ignored by the renderer, so an editable list cannot be built against this client.
+3. The maintainer and any future session: the invariant "one region per instance" must be written down and defended, and the two behaviours two earlier fixes paid for must survive the change.
+
+| Row | Statement | Reason |
+| --- | --- | --- |
+| IS-1 | Every template instance owns its own region, identified by `(component-id . iterator-path)`. | Only then can one item repaint without touching a sibling. |
+| IS-2 | A relative binding resolves against its instance path, so a lookup on `/items/1/name` names the child of item 1. | Per-item updates are the entire point of a template. |
+| IS-3 | A change to one item repaints exactly that instance; a change to the array itself repaints the container, and afterwards the region table holds exactly the instances that exist. | Growing or shrinking a list must not leave ghost rows, duplicated text, or a patch aimed at a deleted instance. |
+| IS-4 | Focus and an in-progress edit in one instance survive a repaint of a different instance. | The design spec's focus requirement, and the reason `56dc977`/`9c8e917` exist. |
+| IS-5 | Static (non-template) rendering is unchanged: same buffer text, same regions reachable by component id, same widget behaviour. | The overwhelming majority of surfaces never use a template. |
+| IS-6 | A nested template resolves its child context from the resolved array path, not from the raw pointer. | A list inside a list has to bind to the right item. |
+| IS-7 | The tracked docs stop calling this a known limitation, and the design spec's focus and data-index wording match the new identity. | A clone must not be told the defect is still open, nor find a spec that contradicts the code. |
+
+| Row | Difference from today | Reason | Closed by |
+| --- | --- | --- | --- |
+| GAP-1 | `a2ui--render-node` writes `(puthash id ...)` into the region table, so N instances collapse to the last one (`a2ui-render.el:263`; measured: one region covering `gamma`). | Anything that patches, focuses or repairs by id hits the last instance only. | 1 |
+| GAP-2 | `a2ui-bindings-referencing` collects bindings with a nil context (`a2ui-core.el:886`), so `name` becomes `/name` and never matches `/items/1/name`; `a2ui--patch-node` re-renders with nil context too (`a2ui-render.el:594`). | The changed path is known but the instance that binds it is not. | 2, 3 |
+| GAP-3 | Nothing expands a changed component id to its instances, and nothing repaints the container when the array length changes; regions of removed instances stay in the table with markers dragged to the deletion boundary (`a2ui-render.el:577-597`). | A shrink leaves a stale region that later duplicates text. | 1, 3 |
+| GAP-4 | `a2ui--save-focus` stores a bare component id (`a2ui-render.el:525-533`), so restore lands in the last instance. | The caret jumps out of the row being edited. | 1, 4 |
+| GAP-5 | Both template walkers build the child context from the raw pointer (`a2ui-render.el:292`, `a2ui-widgets.el:134`). | A template nested in a list resolves to the wrong absolute path. | 2 |
+| GAP-6 | `docs/templates.md` says "Status: documented, not fixed"; the spec keys focus by component id (design.md:301-305) and the data index by prefix pointer to id (:293). | A clone reads stale intent. | 5 |
+
+### Must have
+
+- A single instance key used by regions, tags, focus, repair and patching; static nodes keep `cdr = nil`.
+- `a2ui-node` still holds the bare component id; `a2ui-instance` holds the key.
+- `a2ui--node-region` and `a2ui--patch-node` accept a key or a bare id string.
+- Instance parents recorded during rendering, so ancestor repair and descendant purge are exact for nested templates.
+- Container repaint on array grow/shrink, with purged stale instances.
+- `a2ui-bindings-referencing` returns component ids, unchanged in type; a new internal function returns keys.
+- Seven new ERT tests, one per behaviour above; TDD, each written red first.
+- Docs and spec corrected, probe updated with new expected output.
+
+### Must NOT have (guardrails, anti-slop, scope boundaries)
+
+- No change to `a2ui-transport-a2a.el` or `a2ui-transport-mcp.el`.
+- No change to the protocol handlers' return plists (`:dirty`, `:paths`, `:data-changed` stay exactly as they are).
+- No new dependency, no package requirement bump, no rename of a public symbol, no change to `a2ui-bindings-referencing`'s return type.
+- No "resurrection" semantics: `updateComponents` keeps merging by id and still deletes nothing.
+- No new widget, no visual redesign, no change to `a2ui--surface-rendered` (dead field), no change to error rendering.
+- No live A2A/AG-UI/MCP stand, no e2e script change, no CI file.
+- No unrelated refactor while making the change; no reformatting of untouched lines.
+
+## Verification strategy
+
+> Zero human intervention - all verification is agent-executed.
+
+- Test decision: **TDD**. Each implementation todo starts by writing its ERT test and running it to see it fail for the recorded reason (`P2`/`P3`/`P4`), then makes it pass. The suite is the only regression net for the two paid-for behaviours.
+- Suite command (never pass a selector argument `t`; it is a regexp): `./test/run-tests.sh`. Baseline before this work: `Ran 230 tests, 230 results as expected`. After: 237.
+- Count cross-check: `grep -c '^(ert-deftest' test/a2ui-test.el` must equal the suite's total.
+- Compile gate: `emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el` -> exit 0 with no output, then `rm -f *.elc test/*.elc`.
+- Offline behaviour probe: the batch script in `docs/templates.md:121-164`, updated by todo 5, run as `emacs --batch -Q -L . -l /tmp/r15-probe.el`.
+- Evidence: `.omo/evidence/task-<N>-a2ui-r15-templates.log` for each todo's command output; `.omo/evidence/task-5-a2ui-r15-templates.diff` for the docs change.
+
+## Execution strategy
+
+### Parallel execution waves
+
+- Wave 1: **1** (the key itself; everything else reads it).
+- Wave 2: **2** and **4** in parallel (both need only todo 1; different files).
+- Wave 3: **3** (needs 1 and 2: it consumes the recorded array paths and instance keys).
+- Wave 4: **5** (needs 3, because the document's measurements and probe output only exist once the behaviour has landed).
+- Then the final verification wave.
+
+### Dependency matrix
+
+| Todo | Depends on | Blocks | Can parallelize with |
+| --- | --- | --- | --- |
+| 1 | - | 2, 3, 4, 5 | - |
+| 2 | 1 | 3 | 4 |
+| 3 | 1, 2 | 5 | - |
+| 4 | 1 | - | 2 |
+| 5 | 3 | - | - |
+| F1 | 1-5 | - | F2, F3, F4 |
+| F2 | 1-5 | - | F1, F3, F4 |
+| F3 | 1-5 | - | F1, F2, F4 |
+| F4 | 1-5 | - | F1, F2, F3 |
+
+## Todos
+
+> Implementation + Test = ONE todo. Never separate.
+
+- [x] 1. Rekey the renderer from component id to instance key, with instance parents, descendant purge and key-aware focus
+  What to do:
+  (a) Add two slots to the `a2ui--surface` struct (`a2ui-core.el:504-517`), after `regions`:
+  `(instance-parents (make-hash-table :test #'equal))` and
+  `(templates (make-hash-table :test #'equal))`.
+  (b) In `a2ui-render.el`, above `a2ui--tag-node` (`:214`): `a2ui--instance-key (id &optional context)` returning `(cons id context)`, and returning ID unchanged when ID is already a cons whose car is a string (idempotent normalization). Add `defvar a2ui--current-instance nil` ("instance key of the node being rendered") and `defvar a2ui--instance-parent nil` ("instance key of its parent").
+  (c) `a2ui--tag-node (start end id instance)`: inside the existing loop, for the same spans that carried no `a2ui-node`, also `(put-text-property position next 'a2ui-instance instance)`; keep tagging `a2ui-node` with the bare id. The loop walks by `next-single-property-change` on `a2ui-node`, so the two properties stay in lockstep and a nested child keeps its own instance key. Do NOT put `a2ui-instance` over the whole START..END range: that overwrites an inner node's key with its parent's and silently breaks focus, slider repaint and typed-text protection.
+  (d) `a2ui--render-node` (`:225-264`): compute `key` from `id` and `context-path`; when `a2ui--instance-parent` is non-nil, `(puthash key a2ui--instance-parent (a2ui--surface-instance-parents surface))`; bind both dynamic vars around the renderer call and around the trailing tag/record block so children see this node as their parent and this key as the instance; `puthash key` instead of `puthash id` at `:263`; tag with `(id key)`.
+  (e) `a2ui--node-region (surface instance)` (`:516-523`): normalize through `a2ui--instance-key` so a bare id string still finds `(id . nil)`.
+  (f) `a2ui--save-focus` (`:525-533`): read the instance key from the `a2ui-instance` property at point, falling back to the smallest region containing point; return `(key . offset)`.
+  (g) `a2ui--restore-focus` (`:535-544`): look the region up by key.
+  (h) Replace `a2ui--surface-ancestors` (`:546-557`) with `a2ui--instance-ancestors (surface key)`: walk `instance-parents` nearest first, stopping on a cycle. Delete the old function - its only caller is repair - and keep `a2ui--surface-parents` (`:478-494`) untouched, because `a2ui--dirty-roots` still needs the component-level map.
+  (i) `a2ui--repair-region-ends (surface key new-end)` (`:559-575`): normalize the key, then iterate `(cons key (a2ui--instance-ancestors surface key))`; keep the nil-marker-counts-as-deficit behaviour and the section growth.
+  (j) New `a2ui--purge-descendant-instances (surface key)`: remove from `regions` every key whose instance ancestry contains KEY (never KEY itself), and remove those same keys from `instance-parents` and `templates`. Without the second removal a purged key stays in the parent map and a later ancestor walk or purge chases a phantom. This is the only place descendant bookkeeping is cleaned.
+  (k) `a2ui--patch-node (surface instance)` (`:577-597`): normalize the argument; on a recorded region, delete it, `a2ui--widget-reset`, purge descendants, re-render via `(a2ui--render-node a2ui--current-connection surface (car key) (cdr key))`, `widget-setup`, repair by key. Keep the "no region -> redraw whole surface" fallback.
+  (l) Add `a2ui--instance-keys (surface ids)`: every key in the region table whose car is a member of IDS, ordered by region start so the result is deterministic.
+  (m) `a2ui--render-surface` (`:295-317`): `clrhash` the two new slots next to `:300-301`.
+  Must NOT do: do not change what text is inserted, do not alter `a2ui--surface-rendered`, do not reorder the existing `puthash` semantics for static nodes (a static node must still be reachable as `(id . nil)` and as the bare string).
+  AMENDMENT (recorded during execution, commit `66983a9`): the original brief also forbade touching widget code, which was self-contradictory - `a2ui--write-path` compares `(a2ui-bindings-referencing ...)` ids against `a2ui--node-containing-point`, and once regions are keyed by instance that comparison stops matching and rebuilds the field being edited (16 widget tests fail). The landed change normalizes both sides of that comparison through `a2ui--instance-key` in `a2ui-widgets.el` (13 lines, comment included). Todo 4 replaces that fold with the key-returning iterator, so this is a bridge, not the final shape.
+  Closes: GAP-1, GAP-3 (purge half), GAP-4
+  Parallelization: Wave 1 | Blocked by: none | Blocks: 2, 3, 4, 5
+  References: `a2ui-render.el:214-223` (tag-node), `:225-264` (render-node), `:295-317` (render-surface reset), `:496-575` (parents, dirty roots, ancestors, repair), `:577-597` (patch), `:420-444` (dispatch, read only here), `a2ui-core.el:504-517` (struct), `docs/templates.md:43-57` (the recorded collapse), `test/a2ui-test.el:805-830` (dirty region patch), `:901-935` (ancestor repair), `:1053-1067` (repair with a hand-stored region)
+  Acceptance criteria (agent-executable): two new ERT tests exist and pass: `a2ui-template-instance-regions` (three items -> three region keys `("row" . "/items/0")`, `("/items/1")`, `("/items/2")`, each region's text covering exactly its own item) and `a2ui-static-region-addressable-by-id` (`(a2ui--node-region surface "b")` and `(a2ui--patch-node surface "b")` still work on a non-template surface). Run `./test/run-tests.sh "a2ui-template-instance-regions\\|a2ui-static-region-addressable-by-id"`. Before the fix the first test fails with one region for `"row"`; capture that red run. Mechanical edits to existing tests, and ONLY these: `test/a2ui-test.el:1062` stores the region under the canonical key `(cons "root" nil)` instead of the string `"root"`; `test/a2ui-test.el:1953` expects `(cons "root" nil)` from `a2ui--node-containing-point`. `:819`, `:1889` and `:1053-1067`'s repair call keep passing unchanged because `a2ui--node-region`, `a2ui--patch-node` and `a2ui--repair-region-ends` normalize a bare id. `:715-744`, `:1802`, `:1921` keep passing because `a2ui-node` still holds the bare id.
+  QA scenarios: happy - `./test/run-tests.sh` full suite 230 -> 232 minimum, zero unexpected. failure - after the change, temporarily monkeypatch `a2ui--instance-key` to return the bare id and confirm `a2ui-template-instance-regions` fails again (proves the test binds the key, not the text); revert. Evidence `.omo/evidence/task-1-a2ui-r15-templates.log`
+  Commit: Y | `refactor(render): key regions, focus and patching by component instance`
+  Recommended task executor category: deep-high - correctness is argued from an invariant (one region per instance) across five coupled functions; a wrong key silently regresses field editing.
+
+- [x] 2. Build template child paths from the resolved array path and record each container's array path
+  What to do:
+  (a) `a2ui--render-children` (`a2ui-render.el:275-293`): compute `(resolved (a2ui--resolve-path pointer context-path))` once, use it for the `a2ui--ptr-get` lookup, build each child context as `(concat (or resolved "") "/" (number-to-string index))`, and `(puthash a2ui--current-instance resolved (a2ui--surface-templates surface))` for the container being rendered. When `a2ui--current-instance` is nil (defensive; a renderer called outside `a2ui--render-node`), skip the put. The `(or resolved "")` is load-bearing: `a2ui--child-template` returns `(cons id path)` with PATH possibly nil (`a2ui-core.el:494-500`), and `(format "%s/%d" nil 0)` yields the literal `"nil/0"`, a path that resolves nowhere.
+  (b) `a2ui--render-inline-children` (`a2ui-widgets.el:109-135`): the identical change at `:125-135`, including the nil-path case.
+  Must NOT do: do not change spacing, indentation, the `(empty list)` placeholder, or the static-id branch of either function.
+  Closes: GAP-5
+  Parallelization: Wave 2 | Blocked by: 1 | Blocks: 3
+  References: `a2ui-render.el:275-293`, `a2ui-widgets.el:109-135`, `a2ui-widgets.el:171-178` (vertical `List`), `:143-146` (`Row`), `a2ui-core.el:768-776` (`a2ui--resolve-path` semantics: absolute wins, relative appends), `:483-500` (`a2ui--child-template`)
+  Acceptance criteria (agent-executable): new ERT `a2ui-template-nested-relative-paths` passes: data `{"outer":[{"name":"A","inner":[{"name":"A1"}]}],"..."}`, components `List` -> template `{"componentId":"row","path":"/outer"}`, `row` = `Column` with a `List` child templated on `{"componentId":"cell","path":"inner"}`, `cell` = `Text {"path":"name"}`; the buffer contains `A1` and the region key for `"cell"` is `("cell" . "/outer/0/inner/0")`. Also `a2ui--surface-templates` maps the outer container key to `/outer` and the inner container key to `/outer/0/inner`.
+  QA scenarios: happy - `./test/run-tests.sh "a2ui-template-nested-relative-paths"` passes; `./test/run-tests.sh` shows 233 expected. failure - assert the region key is NOT `("cell" . "inner/0")` and NOT `("cell" . "/outer/0/inner/0/0")`; on the unfixed code the child context is `inner/0`, which resolves under `/` and renders no value, so `A1` is absent - record that red run first. Evidence `.omo/evidence/task-2-a2ui-r15-templates.log`
+  Commit: Y | `fix(render): resolve nested template paths from the array path`
+  Recommended task executor category: deep-low - two symmetric functions, the rule is stated, the failure is observed directly.
+
+- [x] 3. Match changed pointers to instances and repaint a template container when its array changes
+  What to do:
+  (a) `a2ui-core.el`, near `a2ui-bindings-referencing` (`:878-895`): new `a2ui--referencing-instances (surface pointer)` returning a list of instance keys. For every key in `(a2ui--surface-regions surface)` (plus `(id . nil)` for components with no recorded instance), collect that component's bindings with the key's cdr as context via `(a2ui--collect-bindings (a2ui--node-props node) (cdr key) nil)` and keep the key when any binding path equals POINTER, sits below it, or POINTER is `""`/`"/"`. Order by region start, then by component id for the nil-context entries.
+  (b) `a2ui-bindings-referencing`: keep the existing id-level pass and text, then add the ids of every key returned by (a), deduplicated, preserving the existing order for the id-level results. Return type stays a list of strings.
+  (c) `a2ui-render.el:420-444` (`a2ui--apply-result-now`): build ONE key list from three sources - instance keys of the dirty component ids (via `a2ui--instance-keys`), the keys from (a) for every `:paths` entry when `:data-changed`, and the container keys from (d) - then collapse that whole union once with a new `a2ui--instance-roots (surface keys)` (drop any key that has an instance ancestor inside the set, mirroring `a2ui--has-dirty-ancestor`), then patch each surviving key. Collapsing the union rather than each source separately is load-bearing: a container key is the instance ancestor of its own row instances, so patching the container first purges those rows and a following patch of a purged key falls into `a2ui--patch-node`'s no-region branch and redraws the entire surface, losing focus. Sort the surviving keys by region start so patch order is deterministic.
+  (d) Container repaint: for every `(container-key . array-path)` in `(a2ui--surface-templates surface)`, add CONTAINER-KEY to the key list when a changed path X satisfies `(or (equal x "") (equal x "/") (equal x array-path) (string-prefix-p (concat x "/") array-path))`. A path strictly below `array-path` must NOT add it. Note there is no append operation in the protocol to worry about: `a2ui--data-ops` (`a2ui-core.el:304-318`) emits only whole-path `set` and `delete` ops, so a grow arrives as `set "/items" [..]`, which this rule catches.
+  Must NOT do: do not change `a2ui--handle-update-data`'s plist (`a2ui-core.el:689-698`), do not change `a2ui--dirty-roots`'s id-level contract, do not make a data change fall back to a full redraw, do not add container repaint for paths below the array path.
+  Closes: GAP-2, GAP-3
+  Parallelization: Wave 3 | Blocked by: 1, 2 | Blocks: 5
+  References: `a2ui-core.el:853-876` (collect-bindings pairs), `:878-895` (the match to extend), `a2ui-render.el:420-444` (dispatch), `:496-514` (dirty roots/ancestor), `a2ui-render.el:559-575` (repair), `a2ui-core.el:689-698` (`:paths`), `docs/templates.md:59-71`, `test/a2ui-test.el:481-490` (public id contract), `:834-843` (dirty roots by id), `:867-885` (data update patches bound nodes)
+  Acceptance criteria (agent-executable): three new ERT tests pass - `a2ui-template-data-update-patches-one-instance` (update `/items/1/name` -> `BETA2` present, `alpha`/`gamma` intact, and a `a2ui-probe` text property placed on row 0 before the update still present), `a2ui-template-array-grow-shrink` (grow to four -> four regions and the new text; shrink to two -> exactly two regions, `how-many` of the row text equals two, no stale text, and a following `/items/1/name` update still lands), `a2ui-template-bindings-referencing-names-instance-child` (`a2ui--referencing-instances` on `/items/1/name` yields `("row" . "/items/1")`; `a2ui-bindings-referencing` yields `'("row")`). Plus the existing `a2ui-bindings-referencing` test (`:481`) still passes unchanged.
+  QA scenarios: happy - `./test/run-tests.sh` 233 -> 236, zero unexpected; the batch probe from `docs/templates.md:121-164` (unmodified) now prints `BETA2=yes`. failure - after a shrink to two rows, assert `(gethash (cons "row" "/items/2") regions)` is nil and that the buffer holds no `gamma`; if the purge is removed, `a2ui-template-array-grow-shrink` fails with duplicated row text - capture that run as the failure evidence. Evidence `.omo/evidence/task-3-a2ui-r15-templates.log`
+  Commit: Y | `feat(render): match data changes to template instances and repaint containers on shape change`
+  Recommended task executor category: deep-high - the dispatch rule (instance match versus container repaint) is a trade-off with no in-repo precedent, and getting it wrong is silent.
+
+- [x] 4. Carry the instance key through widget lookups, write-path skipping and the facade
+  What to do:
+  (a) `a2ui--node-containing-point` (`a2ui-widgets.el:503-519`): return the instance key - first the `a2ui-instance` text property at point, else the smallest region containing point (now a key map).
+  (b) `a2ui--write-path (path value surface &optional force)` (`:521-539`): iterate `(a2ui--referencing-instances surface path)`; patch a key when it is not `active` and when `(or (null force) (equal key force) (and (stringp force) (equal (car key) force)))`. Keep the marker save/restore and the `a2ui-set-data-value` guard exactly as they are.
+  (c) Slider (`:755-760`, `:770-775`): pass `a2ui--current-instance` as FORCE instead of `(a2ui--node-id node)`. Do the same for every other `a2ui--write-path` caller that passes a force argument; callers with no force argument are unchanged.
+  (d) `a2ui.el:263-279` (`a2ui--surface-at-point`): read the `a2ui-instance` property to get a key, then `(gethash key regions)`; fall back to any region key whose car equals the `a2ui-node` id, then to the first surface in order.
+  Must NOT do: do not change what `a2ui-node` stores, do not remove the region-scan fallback (it is the `9c8e917` fix), do not make `a2ui--write-path` repaint the active instance, do not change widget key bindings.
+  Closes: GAP-4 (widget half)
+  Parallelization: Wave 2 | Blocked by: 1 | Blocks: none
+  References: `a2ui-widgets.el:503-519`, `:521-539`, `:744-776` (slider), other `a2ui--write-path` callers at `:580`, `:592`, `:615`, `:687`, `:717`, `:821`, `a2ui.el:263-279`, `test/a2ui-test.el:1899-1935` (typed text survives a sibling write), `:1937-1953` (node-containing-point fallback), `:1785-1812` (slider readout at point), `:1825-1865` (slider and field share a path)
+  Acceptance criteria (agent-executable): new ERT `a2ui-template-focus-survives-sibling-patch` passes: three template rows each a `TextField` bound to `{"path":"name"}`; focus row 1, type `abc`, then patch row 2; the typed text stays in the row 1 field, point stays inside row 1, and row 2 shows its new value. `a2ui-widget-text-field-keeps-typed-text-when-sibling-writes` still passes, and `a2ui-widget-node-containing-point-falls-back-to-regions` passes with the `(cons "root" nil)` expectation that todo 1 already applied - do not re-edit it here.
+  QA scenarios: happy - `./test/run-tests.sh` 236 -> 237, zero unexpected. failure - with `a2ui--write-path` changed to ignore the active key, `a2ui-template-focus-survives-sibling-patch` fails because the field is rebuilt and `widget-value` no longer holds `abc`; capture that run, then restore. Evidence `.omo/evidence/task-4-a2ui-r15-templates.log`
+  Commit: Y | `fix(widgets): keep the edited instance when a sibling repaints`
+  Recommended task executor category: deep-low - the mechanism is already there; the work is plumbing one key through four call sites.
+
+- [ ] 5. Correct the tracked record, the spec and the three cross-references
+  What to do:
+  (a) `docs/templates.md`: change the status line (`:3-5`) to state the defect is fixed and name the invariant `(component-id . iterator-path)`; rewrite §2 in the past tense with the before and after measurements; replace §3 with the delivered key; replace §4's coupled-function list with the functions as they now are and their new roles, dropping the now-stale line numbers the file cites; replace §5 with why the two earlier fixes still hold and which tests defend them; update the §6 probe so P2 reads the region table by key (`(gethash (cons "row" "/items/2") ...)` and a count of `"row"` keys) instead of `(gethash "row" ...)`, and so it prints the instance match alongside the public id lookup; replace §7's acceptance list with the delivered one, naming the new tests. Every `file:line` citation in the file is re-derived from the post-fix tree, not carried over.
+  (b) `docs/superpowers/specs/2026-12-12-a2ui-el-design.md`: §6.3 (`:299-305`) keys focus by `(surfaceId, component instance, offset)` and names both text properties; §6.2 (`:292-294`) says the reverse index is prefix pointer to instance, and records the container-repaint rule.
+  (c) Rewrite the three places that currently assert the limitation, rather than merely checking them for accuracy: `AGENTS.md:126` row becomes "why a list or tab template keys regions by instance | `docs/templates.md`"; `README.org:181-185`'s compatibility bullet becomes a statement that templates follow per-item updates while keeping the file's `=...=` markup and its heading count; `docs/testing.md`'s "Templates inside `List`/`Tabs`. Instances are not patched in place" bullet becomes a covered bullet naming the new tests.
+  (d) Publish the tracked plan copy: `cp .omo/plans/a2ui-r15-templates.md docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md`, then prepend the four-line note that marks it as the tracked copy of the `.omo` artifact and names which one `$ulw-execute` reads. This step exists because `.omo/` is gitignored and the planner write boundary forbids writing under `docs/`; without it the plan does not travel with a clone. The file is committed in step 5's commit.
+  Must NOT do: no em dashes; do not invent measurements - every number in the doc must come from a command in this session; keep the retraction note about "resurrected components" (it is still true); do not touch `docs/e2e-report.md` or `docs/manual-qa.md`; do not commit any token or credential.
+  Closes: GAP-6, IS-7
+  Parallelization: Wave 4 | Blocked by: 3 (numbers only exist after it lands) | Blocks: none
+  References: `docs/templates.md:1-192`, `docs/superpowers/specs/2026-12-12-a2ui-el-design.md:292-305`, `AGENTS.md:120-127`, `README.org:176-190`, `docs/testing.md:220-232`, `AGENTS.md` Boundaries (docs live in `docs/`)
+  Acceptance criteria (agent-executable): the updated probe, run as `emacs --batch -Q -L . -l /tmp/r15-probe.el`, prints three region keys rather than one, `BETA2=yes`, and the id lookup `("row")`; the pasted expected output in the doc matches that run byte for byte; `git ls-files docs/superpowers/plans | grep a2ui-r15-templates` is non-empty (the tracked plan copy landed); `git grep -n "documented, not fixed" -- docs` fails; `git grep -c "a2ui-instance" -- docs` is non-zero; `emacs --batch -Q --eval '(progn (require (quote org)) (find-file "README.org") (org-mode) (princ (length (org-element-map (org-element-parse-buffer) (quote headline) (function identity)))))'` still prints 11.
+  QA scenarios: happy - probe output equals the documented block; `./test/run-tests.sh` still 237. failure - grep for any em dash (`git grep -n "—" -- docs/templates.md`) returns nothing, and grep for a stale claim (`git grep -n "not patched in place" -- docs`) returns nothing; a hit fails the todo. Evidence `.omo/evidence/task-5-a2ui-r15-templates.diff`
+  Commit: Y | `docs: record template instance identity as fixed`
+  Recommended task executor category: writing - prose and spec tables only; the numbers are supplied.
+
+## Final verification wave
+
+> Runs in parallel after ALL todos. ALL must APPROVE. Surface results and wait for the user's explicit okay before declaring complete.
+- [ ] F1. Plan compliance audit
+- [ ] F2. Code quality review
+- [ ] F3. Real manual QA
+- [ ] F4. Ideal-state fidelity
+
+F1: every todo row is `[x]`, every Must NOT have was respected (diff review of the five commits: no transport file, no new dependency, no public rename, no plist change), and the suite/compile gate output is pasted from this session.
+F2: zero byte-compile warnings, `a2ui--surface-ancestors` is gone (todo 1 replaced it) with no dangling caller, `a2ui--surface-parents` is still used by `a2ui--dirty-roots`, no duplicated key normalization, checkdoc silent on the new functions, and the `R<n>` comments in touched regions intact.
+F3: run the probe and the suite on the committed tree; open a real Emacs, `a2ui-connect-file` or the file stand with a three-row editable template, type in row 1, patch row 2 from a second buffer, confirm the caret and text survive; record the exact commands and output.
+F4: walk IS-1..IS-7 one by one against the delivered behaviour and the named test; a shortfall becomes new `- [ ] N.` rows, never a note.
+
+## Commit strategy
+
+Five commits, one per todo, in plan order, each with its test in the same commit and the suite green:
+1. `refactor(render): key regions, focus and patching by component instance`
+2. `fix(render): resolve nested template paths from the array path`
+3. `feat(render): match data changes to template instances and repaint containers on shape change`
+4. `fix(widgets): keep the edited instance when a sibling repaints`
+5. `docs: record template instance identity as fixed` - includes `docs/templates.md`, the spec edits, the three cross-references and the tracked plan copy.
+
+Rules: stage only the files a todo touches; never `git add -A`; delete every `.elc` before committing (the suite inflates from stale compiled files); do not push - the maintainer publishes. If a commit's gate fails, fix forward in the same commit, never with a follow-up "oops" commit.
+
+## Success criteria
+
+> One row per IS row. The plan is complete only when every IS row has a delivering todo and a proving QA scenario; F4 checks the delivered behavior against these rows 1:1, and a shortfall becomes new `- [ ] N.` rows, never a note.
+
+| IS | Delivering todo(s) | Proving QA scenario | Evidence |
+| --- | --- | --- | --- |
+| IS-1 | 1 | `a2ui-template-instance-regions`: three keys, each covering its own item | `.omo/evidence/task-1-a2ui-r15-templates.log` |
+| IS-2 | 2, 3 | `a2ui-template-bindings-referencing-names-instance-child` | `.omo/evidence/task-3-a2ui-r15-templates.log` |
+| IS-3 | 1, 3 | `a2ui-template-array-grow-shrink` plus `a2ui-template-data-update-patches-one-instance` | `.omo/evidence/task-3-a2ui-r15-templates.log` |
+| IS-4 | 1, 4 | `a2ui-template-focus-survives-sibling-patch` | `.omo/evidence/task-4-a2ui-r15-templates.log` |
+| IS-5 | 1, 4 | `a2ui-static-region-addressable-by-id` plus the whole pre-existing suite unchanged | `.omo/evidence/task-1-a2ui-r15-templates.log` |
+| IS-6 | 2 | `a2ui-template-nested-relative-paths` | `.omo/evidence/task-2-a2ui-r15-templates.log` |
+| IS-7 | 5 | the updated probe output equals the documented block; `git grep "documented, not fixed"` is empty | `.omo/evidence/task-5-a2ui-r15-templates.diff` |

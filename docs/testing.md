@@ -39,6 +39,18 @@ The two numbers must agree. If the suite reports more tests than the
 deftest count, delete `*.elc` in the repository root and in `test/` and
 rerun.
 
+**Template instance identity.** A `List` or `Tabs` template is covered
+per item. `a2ui-template-instance-regions` proves one region per
+instance; `a2ui-template-data-update-patches-one-instance` and
+`a2ui-template-array-grow-shrink` prove that a data change repaints one
+item, or the whole container when the array changes shape;
+`a2ui-template-nested-relative-paths` proves the nested context;
+`a2ui-template-bindings-referencing-names-instance-child` proves the
+lookup; `a2ui-template-focus-survives-sibling-patch` proves the caret
+and typed text survive a sibling repaint; and
+`a2ui-static-region-addressable-by-id` proves the static path is
+unchanged. `docs/templates.md` records the measurements.
+
 ## Byte-compilation gate
 
 ```sh
@@ -222,7 +234,3 @@ the data model of the surface at point and never includes the prose.
 - **The ADK `restaurant_finder` stand.** It exits before binding a port
   without `GEMINI_API_KEY`; `docs/e2e-report.md` records it as SKIP with
   the message it printed.
-- **Templates inside `List` and `Tabs`.** Instances are not patched in
-  place: the region table is keyed by component id, so all instances
-  share one region, and a data update for one item is not applied.
-  `docs/templates.md` records the measurement and the missing concept.

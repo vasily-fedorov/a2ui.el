@@ -1,32 +1,37 @@
-# Templates: known limitation (R15)
+# Templates: instance identity (R15)
 
-Status: documented, not fixed. This file is the tracked record of a
-measured defect, kept self-contained so a clone can continue the work
-without the private notes that produced it.
+Status: fixed. The invariant is `(component-id . iterator-path)`:
+every rendered appearance of a template component owns one region,
+and every lookup that has to reach one item uses that key. This file
+began as the tracked record of a measured defect; it now records the
+delivered fix, the numbers that closed it, and the tests that keep it
+closed.
 
 ## 1. What a template is
 
 A `List` (or `Tabs`) may carry its children as a template instead of a
 static list: `{"componentId":"row","path":"/items"}`. One component
 description is rendered once per element of the data array.
-`a2ui--child-template` (`a2ui-core.el:483`) parses both the v0.8
-`{"template":{...}}` form and the v0.9+ `{"componentId":...,
-"path":...}` form. `a2ui--render-children` (`a2ui-render.el:275`)
-walks the array and calls `a2ui-render-child` per index with a context
-path like `/items/1`.
+`a2ui--child-template` parses both the v0.8 `{"template":{...}}` form
+and the v0.9+ `{"componentId":..., "path":...}` form.
+`a2ui--render-children` walks the array and calls `a2ui-render-child`
+per index with a context path like `/items/1`.
 
-The design spec already promises this.
-`docs/superpowers/specs/2026-12-12-a2ui-el-design.md:316` says `List`
-supports "`explicitList`/`array` и `template`/`object`; относительный
-`context-path`, `@index`". R15 is therefore an unimplemented spec
+The design spec already promised this. The standard catalog table in
+`docs/superpowers/specs/2026-12-12-a2ui-el-design.md` says `List`
+supports `explicitList`/`array` and `template`/`object`, a relative
+`context-path` and `@index`. R15 was therefore an unimplemented spec
 promise, not a new feature request.
 
-## 2. The measured symptoms
+## 2. The measured symptoms, before and after
 
-Reproduced against `catalogId "c"`, a `Column` → `List` (template
+Reproduced against `catalogId "c"`, a `Column` -> `List` (template
 `{"componentId":"row","path":"/items"}`, data `items` =
-`[{name:"alpha"},{name:"beta"},{name:"gamma"}]`) → `Text` child `row`
-with `{"path":"name"}`:
+`[{name:"alpha"},{name:"beta"},{name:"gamma"}]`) -> `Text` child `row`
+with `{"path":"name"}`. The probe in section 6 is the current form of
+this script.
+
+Before the fix, at `eb064c7`:
 
 ```
 P1 three-instances-render: alpha=y beta=y gamma=y
@@ -36,90 +41,203 @@ P4 bindings-referencing(/items/1/name)=nil
 P5 updateComponents-without-row: row-still-in-tree=yes
 ```
 
-### First render is correct (P1)
+On the current tree:
 
-All three items appear. Rendering a template is not the defect.
-
-### Regions collapse (P2)
-
-`a2ui--render-node` ends with
-
-```elisp
-(puthash id (cons start end) (a2ui--surface-regions surface))
+```
+P1 three-instances-render: alpha=y beta=y gamma=y
+P2 regions-for-row=3 keys=("/items/0" "/items/1" "/items/2") covers=("alpha" "beta" "gamma")
+P3 after-updateDataModel(/items/1/name): BETA2=yes beta-still=yes
+P4 bindings-referencing(/items/1/name)=("row") instances=(("row" . "/items/1"))
+P5 updateComponents-without-row: row-still-in-tree=yes
 ```
 
-(`a2ui-render.el:263`). The same id is rendered three times, so the
-third write wins and the single recorded region covers the **last**
-instance only. Consequently `a2ui--patch-node`
-(`a2ui-render.el:577`), `a2ui--node-region` (`a2ui-render.el:516`) and
-focus save/restore (`a2ui-render.el:525`, `a2ui-render.el:535`) all
-target the last row. The first and second instances never patch in
-place.
+### The first render was already correct (P1)
 
-### Relative bindings never match (P3, P4)
+All three items appeared. Rendering a template was not the defect.
 
-The node carries `{"path":"name"}`. `a2ui-bindings-referencing`
-(`a2ui-core.el:878`) compares the **absolute** changed pointer
-`/items/1/name` against the literal binding strings, so it returns
-`nil`. Nothing is patched and the new value never appears.
+### Regions collapsed on one id (P2)
 
-`a2ui--collect-bindings` (`a2ui-core.el:853`) accepts a context path
-and can resolve a relative pointer against it. The lookup in
-`a2ui-bindings-referencing`, however, calls it with a `nil` context
-path (`a2ui-core.el:886`), so `name` resolves to `/name` and still
-never equals `/items/1/name`. The iterator path of the instance is not
-available at that point.
+`a2ui--render-node` ended with `(puthash id ...)` into the region
+table. The same id was rendered three times, so the third write won
+and the single recorded region covered the last instance only. Patching,
+focus restore and repair by id therefore all targeted the last row;
+the first and second instances never patched in place.
+
+The node now records `(id . context-path)` as its key, so the same
+probe finds three keys and each region covers exactly its own item:
+`/items/0` covers `alpha`, `/items/1` covers `beta`, `/items/2`
+covers `gamma`.
+
+### Relative bindings never matched (P3, P4)
+
+The node carried `{"path":"name"}`. The old lookup called
+`a2ui--collect-bindings` with a nil context, so the binding `name`
+resolved to `/name`; comparing that against the absolute changed
+pointer `/items/1/name` returned `nil`. Nothing was patched and the new
+value never appeared.
+
+The lookup now collects bindings with the instance path as context.
+A change at `/items/1/name` names `("row" . "/items/1")`, the public
+lookup still returns the component id `("row")`, and the buffer shows
+`BETA2`.
+
+### Isolation was measured, not inferred
+
+After the update to `/items/1/name`, the region markers of rows 0 and
+2 were the same `eq` objects as before the update: neither row was
+re-rendered. Row 1's text was exactly `"BETA2"`.
+
+### Focus survived a sibling write
+
+Typing `XY` in row 1 set `/items/1/name` to `"XYbeta"` and left
+`/items/0/name` as `"alpha"`. A write to `/items/2/name` then left the
+same field object in place, with its value `"XYbeta"`, point still in
+row 1; typing continued to `"XYZbeta"`.
 
 ### The "resurrected components" claim is retracted (P5)
 
 An earlier record listed "resurrected components" as a third symptom.
 That claim is retracted. Measurement shows `updateComponents` merges
 by id and never deletes an absent component, so nothing can resurrect.
-This is a corrected error, not a limitation.
+This is a corrected error, not a limitation. P5 keeps checking it:
+sending `updateComponents` without `row` leaves the component in the
+tree.
 
-## 3. The missing concept
+## 3. The delivered key
 
-Both real symptoms are the same gap: an **instance identity** of
-`(component-id, iterator path)`. Today an id alone keys the region
-table and the binding match.
+The key is `(component-id . iterator-path)`. `a2ui--instance-key`
+normalizes either a bare id or an existing key, so every entry point
+accepts both. A static node is `(id . nil)`, which keeps the ordinary,
+non-template surface reachable exactly as before.
 
-## 4. The change surface
+Two text properties carry the identity:
 
-These functions are coupled and must change together:
+- `a2ui-node` holds the bare component id. It is unchanged, and code
+  that only needs a component id keeps working.
+- `a2ui-instance` holds the instance key.
 
-- `a2ui--render-node` (`a2ui-render.el:225`, region write at
-  `a2ui-render.el:263`)
-- `a2ui--render-children` (`a2ui-render.el:275`)
-- `a2ui--node-region` (`a2ui-render.el:516`)
-- `a2ui--patch-node` (`a2ui-render.el:577`)
-- `a2ui--save-focus` (`a2ui-render.el:525`)
-- `a2ui--restore-focus` (`a2ui-render.el:535`)
-- `a2ui--dirty-roots` (`a2ui-render.el:507`)
-- `a2ui--has-dirty-ancestor` (`a2ui-render.el:496`)
-- `a2ui-bindings-referencing` (`a2ui-core.el:878`)
-- binding collection with context (`a2ui--collect-bindings`,
-  `a2ui-core.el:853`)
+`a2ui--tag-node` walks the node span by `next-single-property-change`
+on `a2ui-node` and writes both properties over the same spans. It
+writes `a2ui-instance` only where `a2ui-node` is absent; putting the
+key over the whole `start`..`end` range would overwrite an inner
+node's key with its parent's and break focus, slider repaint and
+typed-text protection.
 
-## 5. The risk, named
+The surface struct records two supporting maps:
 
-Two earlier fixes are at stake, and a naive change regresses them:
+- `instance-parents` maps an instance key to its parent's key, which
+  makes ancestor repair and descendant purge exact for nested
+  templates.
+- `templates` maps a container key to its resolved array path, which
+  is what the container-repaint rule consults.
+
+## 4. The functions as delivered
+
+The key runs through these functions; the list replaces the earlier
+coupled-change list and carries no line numbers, which drift.
+
+Normalization and tagging:
+
+- `a2ui--instance-key` normalizes a bare id or a key to a key.
+- `a2ui--tag-node` writes `a2ui-node` and `a2ui-instance` in lockstep.
+
+Rendering:
+
+- `a2ui--render-node` computes the key, records the parent, renders
+  under the key, tags with `(id key)` and stores the region under the
+  key.
+- `a2ui--render-children` resolves the array path once, records it in
+  `templates` for the container, and builds each child context from
+  the resolved path. `(concat (or resolved "") ...)` keeps a nil
+  template path from producing the literal `"nil/0"`.
+- `a2ui--render-inline-children` does the same for the inline widget
+  path.
+
+Regions, focus and patching:
+
+- `a2ui--node-region` looks a region up by key, accepting a bare id.
+- `a2ui--save-focus` reads `a2ui-instance` at point, falls back to the
+  smallest recorded region, and returns `(key . offset)`.
+- `a2ui--restore-focus` looks the region up by key and restores the
+  offset.
+- `a2ui--instance-ancestors` walks `instance-parents` nearest first
+  and stops on a cycle.
+- `a2ui--repair-region-ends` grows the instance's own region and its
+  ancestors' ends after a patch.
+- `a2ui--purge-descendant-instances` forgets every instance below a
+  patched key from `regions`, `instance-parents` and `templates`; a
+  removed item leaves no phantom behind.
+- `a2ui--patch-node` accepts a key or a bare id, deletes the recorded
+  region, resets widget state, purges descendants and re-renders the
+  node at that key.
+- `a2ui--instance-keys`, `a2ui--dirty-instance-keys`,
+  `a2ui--instance-ancestor-p`, `a2ui--instance-roots` and
+  `a2ui--instance-keys-by-region` expand dirty ids to keys, drop keys
+  that have an ancestor in the same set, and order the survivors by
+  region start.
+- `a2ui--template-containers` adds a container key when a changed path
+  is equal to or an ancestor of that template's array path.
+
+Matching and widget lookup:
+
+- `a2ui--referencing-instances` returns instance keys whose bindings
+  answer a pointer, resolving relative bindings against the instance
+  path.
+- `a2ui-bindings-referencing` keeps returning component ids and adds
+  the ids of the matching instances.
+- `a2ui--collect-bindings` records each binding as `(ptr . context)`,
+  which is what makes the relative match possible.
+- `a2ui--node-containing-point` returns the instance key at point,
+  with the smallest-region fallback.
+- `a2ui--write-path` iterates the matching instances and skips the
+  active key unless a force names it.
+- `a2ui--bound-path` resolves a relative binding against the instance
+  context.
+- `a2ui--surface-at-point` finds a surface through `a2ui-instance`,
+  with a bare-id region-scan fallback.
+
+## 5. Why the two earlier fixes still hold
+
 `56dc977` ("delete dead field overlays and scope the slider refresh")
-and `9c8e917` ("find the edited field from the recorded regions"). A
-wrong key makes `a2ui--write-path` (`a2ui-widgets.el:521`) stop
-recognising the active node, which rebuilds a field the user is typing
-in.
+paid for two behaviours. First, patching a node that contains a live
+field must delete the destroyed field's overlay stub, or the next
+`widget-setup` inverts the fresh field's markers. That reset is
+unchanged. Second, the Slider's force must name one node, not every
+node bound to the shared path, or the TextField being edited is
+rebuilt. The force is now an instance key that the Slider closes over
+at render time, because its `:action` runs at click time when
+`a2ui--current-instance` is no longer bound; `a2ui--write-path`
+compares key to key and repaints only that instance.
 
-Any fix must keep the existing slider and TextField tests green, and
-must add an explicit test for "type in a field inside a list, then
-patch a sibling".
+The tests that defend this are
+`a2ui-widget-slider-repaints-readout-at-point`,
+`a2ui-widget-slider-and-text-field-share-a-path`,
+`a2ui-render-patch-keeps-field-markers-ordered` and the new
+`a2ui-template-focus-survives-sibling-patch`.
 
-## 6. How to reproduce
+`9c8e917` ("find the edited field from the recorded regions") added
+the smallest-region fallback because typed characters carry no
+`a2ui-node` property while the caret sits in them. The fallback is
+still there in `a2ui--node-containing-point`, now over a key-indexed
+region table, and `a2ui--surface-at-point` keeps its bare-id scan for
+text left from an older render.
 
-Save as `r15-probe.el` and run `emacs --batch -Q -L . -l r15-probe.el`
-from the repository root.
+The tests that defend this are
+`a2ui-widget-text-field-keeps-typed-text-when-sibling-writes`,
+`a2ui-widget-node-containing-point-falls-back-to-regions` (which now
+expects `(cons "root" nil)`) and the template focus test above.
+
+## 6. How to check it
+
+Save as `/tmp/doc-probe.el` and run
+`emacs --batch -Q -L . -l /tmp/doc-probe.el` from the repository
+root. P2 reads the region table by key: it collects the keys whose car
+is `"row"`, sorts them by iterator path, and prints the covered text of
+each. A bare-id lookup would print `NONE`, which is what the old probe
+did.
 
 ```elisp
-;;; r15-probe.el --- reproduce the List template symptoms -*- lexical-binding: t -*-
+;;; doc-probe.el --- check the List template instance identity -*- lexical-binding: t -*-
 (setq a2ui--render-synchronously t)
 (require 'a2ui)
 
@@ -134,59 +252,85 @@ from the repository root.
        (body ()
          (with-current-buffer buf
            (buffer-substring-no-properties (point-min) (point-max))))
-       (surface () (a2ui--surface-get conn "s")))
+       (surface () (a2ui--surface-get conn "s"))
+       (row-keys ()
+         (let (result)
+           (maphash (lambda (key _region)
+                      (when (equal (car key) "row")
+                        (push key result)))
+                    (a2ui--surface-regions (surface)))
+           (sort result (lambda (a b) (string< (cdr a) (cdr b))))))
+       (covers (keys)
+         (mapcar (lambda (key)
+                   (let ((region (gethash key (a2ui--surface-regions (surface)))))
+                     (with-current-buffer buf
+                       (string-trim
+                        (buffer-substring-no-properties
+                         (car region) (cdr region))))))
+                 keys)))
     (feed "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
     ;; Data first: the template renders from the array when components
-    ;; arrive; a later data-only update is the failing case.
+    ;; arrive; a later data-only update is the interesting case.
     (feed "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}}")
     (feed "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]}}")
-    (let* ((region (gethash "row" (a2ui--surface-regions (surface))))
-           (covered (and region
-                         (with-current-buffer buf
-                           (string-trim
-                            (buffer-substring-no-properties
-                             (car region) (cdr region)))))))
+    (let ((keys (row-keys)))
       (message "P1 three-instances-render: alpha=%s beta=%s gamma=%s"
                (if (string-match-p "alpha" (body)) "y" "n")
                (if (string-match-p "beta" (body)) "y" "n")
                (if (string-match-p "gamma" (body)) "y" "n"))
-      (message "P2 regions-for-row=%s covers=%S"
-               (if region "ONE" "NONE") covered))
+      (message "P2 regions-for-row=%d keys=%S covers=%S"
+               (length keys) (mapcar #'cdr keys) (covers keys)))
     (feed "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
     (message "P3 after-updateDataModel(/items/1/name): BETA2=%s beta-still=%s"
              (if (string-match-p "BETA2" (body)) "yes" "NO")
              (if (string-match-p "beta" (body)) "yes" "no"))
-    (message "P4 bindings-referencing(/items/1/name)=%S"
-             (a2ui-bindings-referencing (surface) "/items/1/name"))
+    (message "P4 bindings-referencing(/items/1/name)=%S instances=%S"
+             (a2ui-bindings-referencing (surface) "/items/1/name")
+             (a2ui--referencing-instances (surface) "/items/1/name"))
     (feed "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}}]}}")
     (message "P5 updateComponents-without-row: row-still-in-tree=%s"
              (if (gethash "row" (a2ui--surface-components (surface))) "yes" "no"))))
 ```
 
-Expected output on the unfixed code:
+Expected output, byte for byte:
 
 ```
 P1 three-instances-render: alpha=y beta=y gamma=y
-P2 regions-for-row=ONE covers="gamma"
-P3 after-updateDataModel(/items/1/name): BETA2=NO beta-still=yes
-P4 bindings-referencing(/items/1/name)=nil
+P2 regions-for-row=3 keys=("/items/0" "/items/1" "/items/2") covers=("alpha" "beta" "gamma")
+P3 after-updateDataModel(/items/1/name): BETA2=yes beta-still=yes
+P4 bindings-referencing(/items/1/name)=("row") instances=(("row" . "/items/1"))
 P5 updateComponents-without-row: row-still-in-tree=yes
 ```
 
-## 7. Acceptance for a fix
+## 7. Delivered acceptance
 
-A fix is complete when all four hold:
+The acceptance list is now the delivered record. All of it holds on
+the current tree.
 
-1. The probe's P2 shows a region per instance, not one region covering
-   `"gamma"`.
-2. The probe's P3 shows `BETA2=yes`.
-3. The probe's P4 names the child for `/items/1/name`.
-4. The full suite and the compile gate stay clean, and the slider,
-   TextField and focus tests still pass.
+1. P2 reports three regions, one per instance, each covering exactly
+   its own item.
+2. P3 reports `BETA2=yes`.
+3. P4 reports the public id `("row")` and the instance
+   `(("row" . "/items/1"))`.
+4. The suite reports `Ran 237 tests, 237 results as expected, 0
+   unexpected`, and `grep -c '^(ert-deftest' test/a2ui-test.el` is
+   `237`. The baseline before this work was 230.
+5. The compile gate is clean, with zero warnings.
+6. Seven new ERT tests defend the invariant:
+   - `a2ui-template-instance-regions`
+   - `a2ui-static-region-addressable-by-id`
+   - `a2ui-template-nested-relative-paths`
+   - `a2ui-template-data-update-patches-one-instance`
+   - `a2ui-template-array-grow-shrink`
+   - `a2ui-template-bindings-referencing-names-instance-child`
+   - `a2ui-template-focus-survives-sibling-patch`
 
-## 8. Where the private record lives
+## 8. Where the record lives
 
-The SDD plan and its measurement ledger are in `.omo/`, which this
-repository's `.gitignore` excludes. They exist only on the machine
-that produced them and are absent from a clone. This document is the
-tracked record of everything needed to continue the work.
+The execution plan is `.omo/plans/a2ui-r15-templates.md`, which the
+repository's `.gitignore` excludes. A tracked copy is
+`docs/superpowers/plans/2026-12-13-a2ui-r15-templates.md`, and the
+design spec is
+`docs/superpowers/specs/2026-12-12-a2ui-el-design.md`. This document
+is the short tracked record of the measurement, the fix and the
+tests.
