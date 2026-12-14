@@ -262,10 +262,10 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 ## Final verification wave
 
 > Runs in parallel after ALL todos. ALL must APPROVE. Surface results and wait for the user's explicit okay before declaring complete.
-- [ ] F1. Plan compliance audit
-- [ ] F2. Code quality review
-- [ ] F3. Real manual QA
-- [ ] F4. Ideal-state fidelity
+- [x] F1. Plan compliance audit
+- [x] F2. Code quality review
+- [x] F3. Real manual QA
+- [x] F4. Ideal-state fidelity
 
 F1: every todo row is `[x]`, every Must NOT have was respected (diff review of all nine commits: no transport file, no new dependency, no public rename, no plist change), and the suite/compile gate output is pasted from this session.
 F2: zero byte-compile warnings, `a2ui--surface-ancestors` is gone (todo 1 replaced it) with no dangling caller, `a2ui--surface-parents` is still used by `a2ui--dirty-roots`, no duplicated key normalization, checkdoc silent on the new functions, and the `R<n>` comments in touched regions intact.
