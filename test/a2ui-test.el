@@ -2017,6 +2017,79 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should (string-match-p "two" (buffer-string)))
       (should (string-match-p "one" (buffer-string))))))
 
+(ert-deftest a2ui-template-data-update-patches-one-instance ()
+  ;; A data change on one item's field must repaint that instance only:
+  ;; the sibling text survives and a property placed on row 0 proves
+  ;; that row 0 was not rebuilt.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((start (marker-position
+                    (car (a2ui--node-region surface (cons "row" "/items/0"))))))
+        ;; Rendered text is read-only chrome, so the mark needs both
+        ;; bindings; the probe must not look like a user edit.
+        (let ((inhibit-modification-hooks t)
+              (inhibit-read-only t))
+          (put-text-property start (1+ start) 'a2ui-probe t))
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+        (should (string-match-p "BETA2" (buffer-string)))
+        (should (string-match-p "alpha" (buffer-string)))
+        (should (string-match-p "gamma" (buffer-string)))
+        (should (get-text-property start 'a2ui-probe))))))
+
+(ert-deftest a2ui-template-array-grow-shrink ()
+  ;; Reshaping the array repaints the container: growing adds the new
+  ;; instance, shrinking drops the removed ones without leaving a ghost
+  ;; region behind, and the surviving instances keep tracking data.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (rows "alpha\\|beta\\|BETA2\\|gamma\\|delta"))
+    (with-current-buffer buffer
+      (should (= (length (a2ui--instance-keys surface '("row"))) 3))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"},{\"name\":\"delta\"}]}}")
+      (should (string-match-p "delta" (buffer-string)))
+      (should (a2ui--node-region surface (cons "row" "/items/3")))
+      (should (= (length (a2ui--instance-keys surface '("row"))) 4))
+      (should (= (how-many rows (point-min) (point-max)) 4))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"}]}}")
+      (should (= (length (a2ui--instance-keys surface '("row"))) 2))
+      (should (= (how-many rows (point-min) (point-max)) 2))
+      (should-not (string-match-p "gamma" (buffer-string)))
+      (should-not (string-match-p "delta" (buffer-string)))
+      (should-not (gethash (cons "row" "/items/2")
+                           (a2ui--surface-regions surface)))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+      (should (string-match-p "BETA2" (buffer-string)))
+      (should (= (how-many rows (point-min) (point-max)) 2)))))
+
+(ert-deftest a2ui-template-bindings-referencing-names-instance-child ()
+  ;; A relative binding resolves against its instance path, so the
+  ;; lookup on `/items/1/name' names the child of item 1; the public
+  ;; lookup keeps returning component ids.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (surface (nth 2 result)))
+    (should (equal (a2ui--referencing-instances surface "/items/1/name")
+                   (list (cons "row" "/items/1"))))
+    (should (equal (a2ui-bindings-referencing surface "/items/1/name")
+                   '("row")))
+    ;; A container path names every instance of the template.
+    (should (= (length (a2ui--referencing-instances surface "/items")) 3))
+    (should (equal (a2ui-bindings-referencing surface "/items") '("row")))))
+
 ;;; Streaming parsers
 
 (ert-deftest a2ui-sse-single-event ()

@@ -453,8 +453,11 @@ Return the applied results."
 
 (defun a2ui--apply-result-now (result)
   "Apply one RESULT inside the rendering buffer.
-Nodes listed in :dirty are patched in place; after a data change the
-nodes bound to the changed paths are patched instead."
+Nodes listed in :dirty are patched in place, and after a data change
+so are the instances bound to the changed paths; a changed path that
+reshapes a template array repaints that container.  All three sources
+are collapsed into one root set, because patching a container purges
+its own instances."
   (let ((surface (plist-get result :surface))
         (removed (plist-get result :removed)))
     (cond
@@ -463,18 +466,21 @@ nodes bound to the changed paths are patched instead."
      ((plist-get result :redraw)
       (when surface (a2ui--redraw-surface surface)))
      (surface
-      (let ((mark (a2ui--save-focus surface))
-            (roots (a2ui--dirty-roots surface (plist-get result :dirty))))
-        (cond
-         (roots
-          (dolist (id roots)
-            (a2ui--patch-node surface id)))
-         ((and (plist-get result :data-changed) (plist-get result :paths))
-          (dolist (id (seq-uniq
+      (let* ((mark (a2ui--save-focus surface))
+             (paths (plist-get result :paths))
+             (keys (append
+                    (a2ui--dirty-instance-keys
+                     surface
+                     (a2ui--dirty-roots surface (plist-get result :dirty)))
+                    (when (plist-get result :data-changed)
+                      (append
                        (mapcan (lambda (path)
-                                 (a2ui-bindings-referencing surface path))
-                               (plist-get result :paths))))
-            (a2ui--patch-node surface id))))
+                                 (a2ui--referencing-instances surface path))
+                               paths)
+                       (a2ui--template-containers surface paths)))))
+             (roots (a2ui--instance-roots surface keys)))
+        (dolist (key (a2ui--instance-keys-by-region surface roots))
+          (a2ui--patch-node surface key))
         (a2ui--restore-focus mark surface))))))
 
 ;;;; Parents, dirty roots and patching
@@ -658,6 +664,77 @@ Ordered by region start, so patching them is deterministic."
             (sort keys (lambda (a b)
                          (< (marker-position (car (cdr a)))
                             (marker-position (car (cdr b)))))))))
+
+(defun a2ui--dirty-instance-keys (surface ids)
+  "Return the instance keys of SURFACE to repaint for dirty component IDS.
+A component with no recorded instance answers as its static key
+\(ID . nil), so a surface that was never rendered still reaches
+`a2ui--patch-node' and its whole-surface fallback.  A component that
+does have regions contributes exactly those keys."
+  (let ((keys nil))
+    (dolist (id ids)
+      (setq keys (append keys (or (a2ui--instance-keys surface (list id))
+                                  (list (cons id nil))))))
+    keys))
+
+(defun a2ui--instance-ancestor-p (surface key candidates)
+  "Return non-nil when KEY has an instance ancestor in CANDIDATES.
+SURFACE supplies the recorded instance parents."
+  (let ((found nil))
+    (dolist (ancestor (a2ui--instance-ancestors surface key))
+      (when (member ancestor candidates)
+        (setq found t)))
+    found))
+
+(defun a2ui--instance-roots (surface keys)
+  "Return the keys of KEYS in SURFACE that have no ancestor in KEYS.
+Patching the topmost instance already refreshes its descendants, and
+a descendant patched after its ancestor was purged has no region, so
+patching it would redraw the whole surface and lose focus.  Duplicate
+keys are dropped."
+  (let ((candidates (seq-uniq keys)))
+    (seq-filter (lambda (key)
+                  (not (a2ui--instance-ancestor-p surface key candidates)))
+                candidates)))
+
+(defun a2ui--instance-keys-by-region (surface keys)
+  "Return KEYS of SURFACE ordered by region start.
+A key without a recorded region sorts last, keeping the patch order
+deterministic for the keys that can be patched in place."
+  (let ((start (lambda (key)
+                 (let ((region (a2ui--node-region surface key)))
+                   (and region (marker-position (car region)))))))
+    (sort (seq-uniq keys)
+          (lambda (a b)
+            (let ((sa (funcall start a))
+                  (sb (funcall start b)))
+              (cond ((and sa sb) (< sa sb))
+                    (sa t)
+                    (sb nil)
+                    (t (string< (car a) (car b)))))))))
+
+(defun a2ui--template-containers (surface paths)
+  "Return the container keys of SURFACE that PATHS reshape.
+A path equal to or above a template's array path changes how many
+items exist, so the container is repainted; a path strictly below it
+names one instance instead and must not add the container."
+  (let ((containers nil))
+    (maphash
+     (lambda (key array-path)
+       (when (seq-some
+              (lambda (path)
+                ;; `(concat nil "/")' is "/", so a nil path would match
+                ;; every array; a path is always a string here.
+                (and (stringp path)
+                     (or (member path '("" "/"))
+                         (and (stringp array-path)
+                              (or (equal path array-path)
+                                  (string-prefix-p (concat path "/")
+                                                   array-path))))))
+              paths)
+         (push key containers)))
+     (a2ui--surface-templates surface))
+    containers))
 
 (defun a2ui--patch-node (surface instance)
   "Re-render component INSTANCE of SURFACE in place.
