@@ -2090,6 +2090,55 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (should (= (length (a2ui--referencing-instances surface "/items")) 3))
     (should (equal (a2ui-bindings-referencing surface "/items") '("row")))))
 
+(ert-deftest a2ui-template-focus-survives-sibling-patch ()
+  ;; A field inside a template edits its own instance, and the patch a
+  ;; sibling write triggers must repaint that sibling only.  Patching
+  ;; by bare component id repainted every instance, which rebuilt the
+  ;; field being typed in and discarded the edit.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"name\"}}]"
+                  "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let* ((region (a2ui--node-region surface (cons "row" "/items/1")))
+             (start (marker-position (car region)))
+             (end (marker-position (cdr region)))
+             ;; Row 1's field, named by position rather than by the
+             ;; order `widget-field-list' happens to have.
+             (field (seq-find (lambda (widget)
+                                (and (eq (widget-type widget) 'editable-field)
+                                     (<= start
+                                         (marker-position
+                                          (widget-get widget :from))
+                                         end)))
+                              widget-field-list)))
+        (should field)
+        (should (equal (widget-value field) "beta"))
+        (goto-char (widget-field-start field))
+        ;; Typing goes through the field's `:notify', which writes the
+        ;; model.  A relative binding resolved against the root instead
+        ;; of the instance path signalled "Invalid JSON Pointer: name".
+        (insert "abc")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
+                                      "/items/1/name")
+                       "abcbeta"))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
+                                      "/items/0/name")
+                       "alpha"))
+        ;; A sibling's write must not disturb the field in row 1.
+        (a2ui--write-path "/items/2/name" "GAMMA2" surface)
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
+                                      "/items/2/name")
+                       "GAMMA2"))
+        (should (string-match-p "GAMMA2" (buffer-string)))
+        (should (string-match-p "alpha" (buffer-string)))
+        (should (eq field (widget-at (widget-field-start field))))
+        (should (equal (widget-value field) "abcbeta"))
+        (should (<= (marker-position (car region)) (point) end))
+        (should-not (condition-case nil (progn (insert "d") nil) (error t)))
+        (should (equal (widget-value field) "abcdbeta"))))))
+
 ;;; Streaming parsers
 
 (ert-deftest a2ui-sse-single-event ()

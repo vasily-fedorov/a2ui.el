@@ -264,17 +264,31 @@ an A2A stream is stopped here too, not only an MCP server."
   "Return the surface rendered at point, or signal a user error.
 Inspection commands run from the finished buffer, where
 `a2ui--current-surface' is no longer bound, so the surface is found
-through the node recorded at point."
+through the instance recorded at point.  Text kept from an older
+render may carry only the `a2ui-node' property, so a region whose
+component id matches that is accepted as well."
   (let* ((connection (a2ui--connection-required))
+         (key (get-text-property (point) 'a2ui-instance))
          (id (get-text-property (point) 'a2ui-node))
          (order (a2ui--connection-surface-order connection))
-         (surface (or (and id
+         (candidates (delq nil (mapcar (lambda (each)
+                                         (a2ui--surface-get connection each))
+                                       order)))
+         (surface (or (and key
+                           (seq-find (lambda (candidate)
+                                       (gethash key
+                                                (a2ui--surface-regions candidate)))
+                                     candidates))
+                      (and id
                            (seq-find
                             (lambda (candidate)
-                              (gethash id (a2ui--surface-regions candidate)))
-                            (delq nil (mapcar (lambda (each)
-                                                (a2ui--surface-get connection each))
-                                              order))))
+                              (let ((found nil))
+                                (maphash (lambda (candidate-key _region)
+                                           (when (equal (car candidate-key) id)
+                                             (setq found t)))
+                                         (a2ui--surface-regions candidate))
+                                found))
+                            candidates))
                       (a2ui--surface-get connection (car order)))))
     (or surface (user-error "No surface at point"))))
 

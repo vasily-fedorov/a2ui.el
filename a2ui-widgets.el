@@ -462,11 +462,14 @@ Runs without a font-lock face default to `a2ui-code'."
 
 ;;;; Interactive
 
-(defun a2ui--bound-path (node key)
-  "Return the data model path bound to property KEY of NODE, or nil."
+(defun a2ui--bound-path (node key &optional context)
+  "Return the data model path bound to property KEY of NODE, or nil.
+CONTEXT is the iterator path of the instance being rendered.  A
+relative binding resolves against it, because a write needs the path
+of this instance and the raw pointer `name' names no instance."
   (let ((value (a2ui--node-prop node key)))
     (when (and (consp value) (eq (car value) :path))
-      (nth 1 value))))
+      (a2ui--resolve-path (nth 1 value) context))))
 
 (defun a2ui--action-of (node)
   "Return (NAME . CONTEXT) for the action of NODE, or nil.
@@ -510,44 +513,51 @@ front of a field reads as an empty label."
     (a2ui--insert-chrome (concat label ": "))))
 
 (defun a2ui--node-containing-point (surface)
-  "Return the id of the innermost recorded node of SURFACE at point.
+  "Return the instance key of the innermost recorded node at point.
 Typed text inside an `editable-field' carries no `a2ui-node'
-property, so fall back to the recorded regions of SURFACE: the
-smallest one holding point is the node the user is working in."
-  (or (get-text-property (point) 'a2ui-node)
+property, so fall back to the recorded regions of SURFACE, which are
+keyed by instance: the smallest one holding point is the instance
+the user is working in.  A key names one item of a template, so a
+sibling's patch does not mistake it for its own."
+  (or (get-text-property (point) 'a2ui-instance)
       (let ((best nil)
             (best-span nil))
-        (maphash (lambda (id region)
+        (maphash (lambda (key region)
                    (let ((start (marker-position (car region)))
                          (end (marker-position (cdr region))))
                      (when (and start end (<= start (point)) (< (point) end))
                        (when (or (null best-span) (< (- end start) best-span))
-                         (setq best id
+                         (setq best key
                                best-span (- end start))))))
                  (a2ui--surface-regions surface))
         best)))
 
-(defun a2ui--write-path (path value surface &optional force-id)
+(defun a2ui--write-path (path value surface &optional force)
   "Write VALUE at PATH in SURFACE and redraw bound nodes.
-The node containing point is skipped, because a field's `:notify'
+The instance containing point is skipped, because a field's `:notify'
 fires on every keystroke and rebuilding the field being edited would
-destroy it.  FORCE-ID names one node to repaint regardless, for a
+destroy it.  FORCE names one instance to repaint regardless, for a
 widget whose action must refresh its own readout.  A boolean force
-would repaint every bound node, including a field the user is
-editing, so the caller passes an id instead."
+would repaint every bound instance, including a field the user is
+editing, so the caller names an instance key instead; a bare
+component id is accepted too and matches every instance of it."
   (when (and path (a2ui-set-data-value path value surface))
     (let* ((active (a2ui--node-containing-point surface))
-           (active-key (and active (a2ui--instance-key active)))
            (mark (copy-marker (point))))
       (unwind-protect
-          (dolist (id (a2ui-bindings-referencing surface path))
-            ;; ACTIVE is an instance key while ID is a bare component
-            ;; id, so both sides normalize; otherwise the field being
-            ;; edited stops matching itself and is rebuilt.
-            (when (or (equal (a2ui--instance-key id)
-                             (and force-id (a2ui--instance-key force-id)))
-                      (not (equal (a2ui--instance-key id) active-key)))
-              (a2ui--patch-node surface id)))
+          (dolist (key (a2ui--referencing-instances surface path))
+            ;; A FORCE that names this instance repaints it even at
+            ;; point, which is what a Slider needs; anything else
+            ;; leaves the instance being edited alone.  `(null force)'
+            ;; must not count as a match, or every keystroke would
+            ;; rebuild the field it came from.
+            (when (or (and force
+                           (or (equal key force)
+                               (and (stringp force) (equal (car key) force))
+                               (and (consp force)
+                                    (equal key (a2ui--instance-key force)))))
+                      (not (equal key active)))
+              (a2ui--patch-node surface key)))
         (when (marker-buffer mark)
           (goto-char (marker-position mark)))
         (set-marker mark nil)))))
@@ -577,7 +587,7 @@ editing, so the caller passes an id instead."
 (a2ui-register-component
  "TextField"
  (lambda (node context surface)
-   (let* ((path (a2ui--bound-path node "value"))
+   (let* ((path (a2ui--bound-path node "value" context))
           (hint (or (a2ui--text node "variant" context surface)
                     (a2ui--text node "textFieldType" context surface)
                     ""))
@@ -610,7 +620,7 @@ editing, so the caller passes an id instead."
 (a2ui-register-component
  "CheckBox"
  (lambda (node context surface)
-   (let* ((path (a2ui--bound-path node "value"))
+   (let* ((path (a2ui--bound-path node "value" context))
           (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface)))
      (widget-create 'checkbox
                     ;; Only JSON true checks the box: `:null', 0, "" and
@@ -665,8 +675,8 @@ CONTEXT and SURFACE resolve the bindings."
  "ChoicePicker"
  (lambda (node context surface)
    (let* ((options (a2ui--options node context surface))
-          (path (or (a2ui--bound-path node "selections")
-                    (a2ui--bound-path node "value")))
+          (path (or (a2ui--bound-path node "selections" context)
+                    (a2ui--bound-path node "value" context)))
           (maximum (a2ui--number-prop node "maxAllowedSelections"
                                       context surface 1))
           (multiple (> maximum 1))
@@ -743,10 +753,14 @@ CONTEXT and SURFACE resolve the bindings."
 (a2ui-register-component
  "Slider"
  (lambda (node context surface)
-   (let* ((path (a2ui--bound-path node "value"))
+   (let* ((path (a2ui--bound-path node "value" context))
           (step (a2ui--number-prop node "step" context surface 1))
           (minimum (a2ui--number-prop node "minValue" context surface 0))
           (maximum (a2ui--number-prop node "maxValue" context surface 100))
+          ;; The buttons are clicked long after this render, when
+          ;; `a2ui--current-instance' is no longer bound; the key has to
+          ;; be closed over here to name this instance there.
+          (key (a2ui--instance-key (a2ui--node-id node) context))
           ;; Widget actions re-run the closure of the render that
           ;; created them, so a captured value would repeat the first
           ;; increment on every later press.  Read the model instead.
@@ -762,16 +776,17 @@ CONTEXT and SURFACE resolve the bindings."
      (widget-create 'push-button
                     :tag "−"
                     :help-echo "Decrease"
-                    :action (lambda (&rest _)
-                              ;; FORCE-ID repaints this node, because the
-                              ;; readout is the only visible state.
-                              (let ((inhibit-read-only t))
-                                (a2ui--write-path path
-                                                  (funcall clamp
-                                                           (- (funcall live)
-                                                              step))
-                                                  surface
-                                                  (a2ui--node-id node)))))
+                     :action (lambda (&rest _)
+                               ;; FORCE-KEY repaints this instance,
+                               ;; because the readout is the only
+                               ;; visible state.
+                               (let ((inhibit-read-only t))
+                                 (a2ui--write-path path
+                                                   (funcall clamp
+                                                            (- (funcall live)
+                                                               step))
+                                                   surface
+                                                   key))))
      (a2ui--insert-chrome
       (format " %s/%s " (funcall clamp (funcall live))
               (max minimum maximum))
@@ -779,20 +794,20 @@ CONTEXT and SURFACE resolve the bindings."
      (widget-create 'push-button
                     :tag "+"
                     :help-echo "Increase"
-                    :action (lambda (&rest _)
-                              (let ((inhibit-read-only t))
-                                (a2ui--write-path path
-                                                  (funcall clamp
-                                                           (+ (funcall live)
-                                                              step))
-                                                  surface
-                                                  (a2ui--node-id node)))))
+                     :action (lambda (&rest _)
+                               (let ((inhibit-read-only t))
+                                 (a2ui--write-path path
+                                                   (funcall clamp
+                                                            (+ (funcall live)
+                                                               step))
+                                                   surface
+                                                   key))))
      nil)))
 
 (a2ui-register-component
  "DateTimeInput"
  (lambda (node context surface)
-   (let* ((path (a2ui--bound-path node "value"))
+   (let* ((path (a2ui--bound-path node "value" context))
           (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface))
           ;; Only an explicit false disables the date; a missing
           ;; property keeps the default.  Time is the opposite: it is
