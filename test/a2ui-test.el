@@ -1977,6 +1977,7 @@ keys are sorted deterministically so the choice is stable."
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (conn (nth 0 result))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (dolist (path '("/items/0" "/items/1" "/items/2"))
@@ -1995,7 +1996,16 @@ keys are sorted deterministically so the choice is stable."
         (should (equal covered
                        (nth (cl-position path '("/items/0" "/items/1" "/items/2")
                                          :test #'equal)
-                            '("alpha" "beta" "gamma"))))))))
+                            '("alpha" "beta" "gamma"))))))
+    ;; Patching row 1 in place must leave row 0's region object alone.
+    (let* ((row0-key (a2ui-test--key-for surface "row" "/items/0"))
+           (row0-region (a2ui--node-region surface row0-key)))
+      (should row0-region)
+      (with-current-buffer buffer
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+        (should (string-match-p "BETA2" (buffer-string)))
+        (should (eq (a2ui--node-region surface row0-key) row0-region))))))
 
 (ert-deftest a2ui-template-nested-relative-paths ()
   ;; A template inside a template binds relative to the resolved array
@@ -2038,15 +2048,20 @@ keys are sorted deterministically so the choice is stable."
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
          (buffer (nth 1 result))
          (surface (nth 2 result))
-         (b-key (a2ui-test--key-for surface "b" nil)))
+         (b-key (a2ui-test--key-for surface "b" nil))
+         (a-key (a2ui-test--key-for surface "a" nil))
+         (a-region (a2ui--node-region surface a-key)))
     (with-current-buffer buffer
       (should b-key)
+      (should a-key)
+      (should a-region)
       (should (equal (nth 0 b-key) "b"))
       (should (equal (nth 2 b-key) (a2ui--instance-key "root")))
       (should (a2ui--node-region surface b-key))
       (should (equal (a2ui--node-region surface "b")
                      (a2ui--node-region surface b-key)))
       (should (a2ui--patch-node surface "b"))
+      (should (eq (a2ui--node-region surface a-key) a-region))
       (should (string-match-p "two" (buffer-string)))
       (should (string-match-p "one" (buffer-string))))))
 
@@ -2213,27 +2228,43 @@ keys are sorted deterministically so the choice is stable."
     (should (= (length row-keys) 4))
     (should (= (length (delete-dups (copy-sequence row-keys))) 4))
     (should (equal (funcall covers) '("a" "a" "b" "b")))
-    (with-current-buffer buffer
-      ;; The two containers must produce different keys for the same path.
-      (should (= (length (delete-dups
-                          (mapcar (lambda (key) (format "%S" (nth 1 key)))
-                                  row-keys)))
-                 2))
-      (should (= (length (delete-dups
-                          (mapcar (lambda (key) (format "%S" (nth 2 key)))
-                                  row-keys)))
-                 2))
-      (a2ui-test--apply
-       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"B2\"}}")
-      (should (equal (funcall covers) '("B2" "B2" "a" "a")))
-      (should (= (a2ui-test--occurrences "B2" (buffer-string)) 2)))))
+    (let ((first-rows
+           (seq-filter (lambda (key)
+                         (equal (nth 1 key) "/items/0"))
+                       row-keys)))
+      (should (= (length first-rows) 2))
+      (let ((before (mapcar (lambda (key)
+                              (cons key (gethash key
+                                                 (a2ui--surface-regions
+                                                  surface))))
+                            first-rows)))
+        (with-current-buffer buffer
+          ;; The two containers must produce different keys for the same path.
+          (should (= (length (delete-dups
+                              (mapcar (lambda (key) (format "%S" (nth 1 key)))
+                                      row-keys)))
+                     2))
+          (should (= (length (delete-dups
+                              (mapcar (lambda (key) (format "%S" (nth 2 key)))
+                                      row-keys)))
+                     2))
+          (a2ui-test--apply
+           conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"B2\"}}")
+          ;; Only `/items/1` rows are repainted, so each container's
+          ;; `/items/0` region keeps the same cons object.
+          (dolist (entry before)
+            (should (eq (gethash (car entry)
+                                 (a2ui--surface-regions surface))
+                        (cdr entry))))
+          (should (equal (funcall covers) '("B2" "B2" "a" "a")))
+          (should (= (a2ui-test--occurrences "B2" (buffer-string)) 2)))))))
 
 (ert-deftest a2ui-patch-clears-stale-template-record ()
   ;; Replacing a template container with a static Column must forget
   ;; the container's template record, or a later array update patches a
   ;; component that no longer renders the template.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"sib\",\"list\"]}},{\"id\":\"sib\",\"component\":\"Text\",\"text\":\"keep\"},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"}]}"))
          (conn (nth 0 result))
          (buffer (nth 1 result))
@@ -2242,24 +2273,37 @@ keys are sorted deterministically so the choice is stable."
     (should list-key)
     (should (gethash list-key (a2ui--surface-templates surface)))
     (with-current-buffer buffer
-      (a2ui-test--apply
-       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"list\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"static\"]}},{\"id\":\"static\",\"component\":\"Text\",\"text\":\"done\"}]}}")
-      (should (string-match-p "done" (buffer-string)))
-      (should-not (gethash list-key (a2ui--surface-templates surface)))
-      (let ((stale nil))
-        (maphash (lambda (key _path)
-                   (when (equal (nth 0 key) "list")
-                     (setq stale t)))
-                 (a2ui--surface-templates surface))
-        (should-not stale))
-      (a2ui-test--apply
-       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"gamma\"}]}}")
-      (should (= (a2ui-test--occurrences "done" (buffer-string)) 1))
-      (should-not (string-match-p "gamma" (buffer-string))))))
+      (let* ((sib-region (a2ui--node-region
+                          surface (a2ui-test--key-for surface "sib" nil)))
+             (start (marker-position (car sib-region))))
+        ;; A static sibling before the list must not be rebuilt by the
+        ;; list's update; the probe is erased only by a full redraw.
+        (let ((inhibit-modification-hooks t)
+              (inhibit-read-only t))
+          (put-text-property start (1+ start) 'a2ui-probe t))
+        (a2ui-test--apply
+         conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"list\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"static\"]}},{\"id\":\"static\",\"component\":\"Text\",\"text\":\"done\"}]}}")
+        (should (string-match-p "done" (buffer-string)))
+        (should (get-text-property start 'a2ui-probe))
+        (should-not (gethash list-key (a2ui--surface-templates surface)))
+        (let ((stale nil))
+          (maphash (lambda (key _path)
+                     (when (equal (nth 0 key) "list")
+                       (setq stale t)))
+                   (a2ui--surface-templates surface))
+          (should-not stale))
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"gamma\"}]}}")
+        (should (= (a2ui-test--occurrences "done" (buffer-string)) 1))
+        (should-not (string-match-p "gamma" (buffer-string)))))))
 
 (ert-deftest a2ui-save-focus-ignores-dead-marker-region ()
-  ;; A region table entry whose marker has no position must not make
-  ;; `a2ui--save-focus' compare nil as a number.
+  ;; The region stored under the instance key at point has dead
+  ;; markers.  On aaccde1 `a2ui--save-focus' looked that region up by
+  ;; key and then subtracted `(marker-position (cdr region))' = nil,
+  ;; signalling `wrong-type-argument number-or-marker-p'.  At HEAD the
+  ;; guard drops the dead region and the fallback returns the live
+  ;; enclosing root region.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
          (buffer (nth 1 result))
@@ -2270,20 +2314,30 @@ keys are sorted deterministically so the choice is stable."
     (kill-buffer dead)
     (should-not (marker-position dead-start))
     (should-not (marker-position dead-end))
-    (let ((live (a2ui-test--key-for surface "a" nil)))
+    (let* ((live (a2ui-test--key-for surface "a" nil))
+           (live-region (and live (gethash live (a2ui--surface-regions surface))))
+           (live-start (and live-region (marker-position (car live-region))))
+           (root (a2ui-test--key-for surface "root" nil)))
       (should live)
+      (should live-start)
+      (should root)
+      (puthash live (cons dead-start dead-end) (a2ui--surface-regions surface))
       (puthash (a2ui--instance-key "ghost")
                (cons dead-start dead-end)
                (a2ui--surface-regions surface))
-      (puthash (a2ui--instance-key "ghost2")
-               (cons (car (gethash live (a2ui--surface-regions surface)))
-                     dead-end)
-               (a2ui--surface-regions surface))
       (with-current-buffer buffer
-        (goto-char (car (a2ui--node-region surface live)))
-        (let ((mark (a2ui--save-focus surface)))
+        (goto-char live-start)
+        (should (equal (get-text-property (point) 'a2ui-instance) live))
+        (let ((inhibit-read-only t)
+              (mark nil)
+              (err nil))
+          (condition-case e
+              (setq mark (a2ui--save-focus surface))
+            (error (setq err e)))
+          (should-not err)
           (should mark)
-          (should (stringp (car (car mark)))))))))
+          (should (equal (car mark) root))
+          (should (integerp (cdr mark))))))))
 
 ;;; Streaming parsers
 

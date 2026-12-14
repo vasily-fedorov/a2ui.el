@@ -26,7 +26,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 
 ---
 
-> TL;DR (machine): Large, Medium. Rekey regions/focus/patches from component id to (id . iterator-path); resolved template paths; instance-aware binding match; container repaint on array change; docs corrected. 5 implementation todos in 4 waves + F1-F4.
+> TL;DR (machine): Large, Medium. Rekey regions/focus/patches from component id to the hardened three-part key (ID CONTEXT CONTAINER-KEY); resolved template paths; instance-aware binding match; container repaint on array change; docs corrected. 9 implementation todos + F1-F4.
 
 ## Scope
 
@@ -40,7 +40,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 
 | Row | Statement | Reason |
 | --- | --- | --- |
-| IS-1 | Every template instance owns its own region, identified by `(component-id . iterator-path)`. | Only then can one item repaint without touching a sibling. |
+| IS-1 | Every template instance owns its own region, identified by `(component-id . iterator-path)` (delivered key is the three-element list `(ID CONTEXT CONTAINER-KEY)`). | Only then can one item repaint without touching a sibling. |
 | IS-2 | A relative binding resolves against its instance path, so a lookup on `/items/1/name` names the child of item 1. | Per-item updates are the entire point of a template. |
 | IS-3 | A change to one item repaints exactly that instance; a change to the array itself repaints the container, and afterwards the region table holds exactly the instances that exist. | Growing or shrinking a list must not leave ghost rows, duplicated text, or a patch aimed at a deleted instance. |
 | IS-4 | Focus and an in-progress edit in one instance survive a repaint of a different instance. | The design spec's focus requirement, and the reason `56dc977`/`9c8e917` exist. |
@@ -65,7 +65,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 - Instance parents recorded during rendering, so ancestor repair and descendant purge are exact for nested templates.
 - Container repaint on array grow/shrink, with purged stale instances.
 - `a2ui-bindings-referencing` returns component ids, unchanged in type; a new internal function returns keys.
-- Seven new ERT tests, one per behaviour above; TDD, each written red first.
+- Ten new ERT tests, one per behaviour above; TDD, each written red first.
 - Docs and spec corrected, probe updated with new expected output.
 
 ### Must NOT have (guardrails, anti-slop, scope boundaries)
@@ -83,7 +83,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 > Zero human intervention - all verification is agent-executed.
 
 - Test decision: **TDD**. Each implementation todo starts by writing its ERT test and running it to see it fail for the recorded reason (`P2`/`P3`/`P4`), then makes it pass. The suite is the only regression net for the two paid-for behaviours.
-- Suite command (never pass a selector argument `t`; it is a regexp): `./test/run-tests.sh`. Baseline before this work: `Ran 230 tests, 230 results as expected`. After: 237.
+- Suite command (never pass a selector argument `t`; it is a regexp): `./test/run-tests.sh`. Baseline before this work: `Ran 230 tests, 230 results as expected`. After: 240.
 - Count cross-check: `grep -c '^(ert-deftest' test/a2ui-test.el` must equal the suite's total.
 - Compile gate: `emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el` -> exit 0 with no output, then `rm -f *.elc test/*.elc`.
 - Offline behaviour probe: the batch script in `docs/templates.md:121-164`, updated by todo 5, run as `emacs --batch -Q -L . -l /tmp/r15-probe.el`.
@@ -113,7 +113,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 | 4 | 1 | - | 2 |
 | 5 | 3 | - | - |
 | 6 | 5 | 7 | - |
-| 7 | 6 | 8, 9 | - |
+| 7 | 6 | 9 | - |
 | 8 | 1-7, 9 | the final verification wave | - |
 | 9 | 1-7 | 8 | - |
 | F1 | 1-9 | - | F2, F3, F4 |
@@ -228,7 +228,7 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
   Commit: Y | `docs: align the tracked record with the delivered key and fix the review findings`
   Recommended task executor category: writing - prose and plan sync only.
 
-- [ ] 8. Make the dead-marker focus test real (red-first on aaccde1), strengthen the patch tests against a full-redraw fallback, and fix the plan's stale totals
+- [x] 8. Make the dead-marker focus test real (red-first on aaccde1), strengthen the patch tests against a full-redraw fallback, and fix the plan's stale totals
   What to do: F1 round 2 returned CHANGES-REQUESTED with one blocking finding and three non-blocking ones.
   (a) BLOCKING: `a2ui-save-focus-ignores-dead-marker-region` (test/a2ui-test.el around 2259) does not reach the guard it is named for: point sits in a live region, the ghost entries have nil markers and are skipped by `(and start end ...)`, so the test passes on code with the guard removed and on `aaccde1` (before the fix). Rewrite it so the region stored under the instance key AT POINT has dead markers: replace that region's cons with `(cons dead-marker dead-marker)` (dead markers via a killed buffer as the test already does), keep point inside the live text so the property lookup resolves to that key. Then on `aaccde1`'s `a2ui--save-focus` the maphash branch subtracts `(marker-position (cdr region))` = nil and signals `wrong-type-argument number-or-marker-p`; on HEAD the guard sets `region` to nil and the function returns a key or nil without signalling. Prove the red run by extracting this single test form into a temp file and running it against a `git archive aaccde1` tree; paste that failure.
   (b) F1 finding 2: add an in-place assertion to the tests that claim patch semantics and currently also pass if `a2ui--patch-node` redraws the whole surface. Specifically: `a2ui-template-instance-regions` and `a2ui-template-two-containers-share-template` capture the region marker pair of row 0 (both containers) BEFORE an `updateDataModel` on `/items/1/name` and assert the same `eq` cons object after; `a2ui-static-region-addressable-by-id` captures node `a`'s region before `(a2ui--patch-node surface "b")` and asserts it is the same `eq` object after; `a2ui-patch-clears-stale-template-record` adds a static Text sibling and stamps an `a2ui-probe` text property on it before the List->Column update and asserts the property survives. Do not add new tests; keep the count at 240.
@@ -267,19 +267,25 @@ Your next move: approve and run this with `$ulw-execute`, or ask for a high-accu
 - [ ] F3. Real manual QA
 - [ ] F4. Ideal-state fidelity
 
-F1: every todo row is `[x]`, every Must NOT have was respected (diff review of the five commits: no transport file, no new dependency, no public rename, no plist change), and the suite/compile gate output is pasted from this session.
+F1: every todo row is `[x]`, every Must NOT have was respected (diff review of all nine commits: no transport file, no new dependency, no public rename, no plist change), and the suite/compile gate output is pasted from this session.
 F2: zero byte-compile warnings, `a2ui--surface-ancestors` is gone (todo 1 replaced it) with no dangling caller, `a2ui--surface-parents` is still used by `a2ui--dirty-roots`, no duplicated key normalization, checkdoc silent on the new functions, and the `R<n>` comments in touched regions intact.
 F3: run the probe and the suite on the committed tree; open a real Emacs, `a2ui-connect-file` or the file stand with a three-row editable template, type in row 1, patch row 2 from a second buffer, confirm the caret and text survive; record the exact commands and output.
 F4: walk IS-1..IS-7 one by one against the delivered behaviour and the named test; a shortfall becomes new `- [ ] N.` rows, never a note.
 
 ## Commit strategy
 
-Five commits, one per todo, in plan order, each with its test in the same commit and the suite green:
-1. `refactor(render): key regions, focus and patching by component instance`
-2. `fix(render): resolve nested template paths from the array path`
-3. `feat(render): match data changes to template instances and repaint containers on shape change`
-4. `fix(widgets): keep the edited instance when a sibling repaints`
-5. `docs: record template instance identity as fixed` - includes `docs/templates.md`, the spec edits, the three cross-references and the tracked plan copy.
+Nine commits, one per todo, in plan order, each with its test in the same commit and the suite green:
+1. `66983a9` `refactor(render): key regions, focus and patching by component instance`
+2. `d1bdc00` `fix(render): resolve nested template paths from the array path`
+3. `771c87e` `feat(render): match data changes to template instances and repaint containers on shape change`
+4. `90767e5` `fix(widgets): keep the edited instance when a sibling repaints`
+5. `aaccde1` `docs: record template instance identity as fixed` - includes `docs/templates.md`, the spec edits, the three cross-references and the tracked plan copy.
+6. `20b6e25` `fix(render): identify instances by container and harden instance bookkeeping`
+7. `c312a43` `docs: align the tracked record with the delivered key and fix the review findings`
+8. row 9: `8f64dd1` `refactor(core): move the instance key helpers into core and align the remaining wording`
+9. row 8: this row's commit: `fix(test): make the dead-marker focus test real and pin in-place patching`
+
+F1 finding 4: the punctuation-only em-dash-to-hyphen change in untouched lines of `AGENTS.md`, `README.org` and `docs/testing.md` made by `c312a43` is accepted and not reverted.
 
 Rules: stage only the files a todo touches; never `git add -A`; delete every `.elc` before committing (the suite inflates from stale compiled files); do not push - the maintainer publishes. If a commit's gate fails, fix forward in the same commit, never with a follow-up "oops" commit.
 
