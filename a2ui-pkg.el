@@ -23,6 +23,6 @@
   :keywords '("tools" "hypermedia")
   :maintainer '("a2ui.el contributors")
   :authors '("a2ui.el contributors")
-  :url "https://github.com/vasily-fedorov/emacs-a2ui")
+  :url "https://github.com/vasily-fedorov/a2ui.el")
 
 ;;; a2ui-pkg.el ends here

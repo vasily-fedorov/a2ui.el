@@ -14,11 +14,11 @@ Clone and put the directory on the load path.  There is no package archive
 entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
 
 #+begin_src sh
-  git clone https://github.com/vasily-fedorov/emacs-a2ui.git ~/src/emacs-a2ui
+  git clone https://github.com/vasily-fedorov/a2ui.el.git ~/src/a2ui.el
 #+end_src
 
 #+begin_src elisp
-  (add-to-list 'load-path "~/src/emacs-a2ui")
+  (add-to-list 'load-path "~/src/a2ui.el")
   (require 'a2ui)
 #+end_src
 

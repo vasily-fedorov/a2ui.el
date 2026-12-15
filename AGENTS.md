@@ -19,10 +19,9 @@ only external process is `curl`.
   compile gate load it from a checkout at `$VUI_DIR` (default
   `/tmp/vui-el`); set `VUI_DIR` to your own checkout if it lives elsewhere.
 - `curl` must be on `PATH`; the transports spawn it.
-- `origin` is `https://github.com/vasily-fedorov/emacs-a2ui` and the
-  public branch is `main` (the local branch may be named
-  `a2ui-implementation` and track `origin/main`). Committing locally is
-  fine; pushing publishes immediately, so push only when asked.
+- `origin` is `https://github.com/vasily-fedorov/a2ui.el` and the
+  public branch is `main`. Committing locally is fine; pushing publishes
+  immediately, so push only when asked.
 
 ## Commands
 
