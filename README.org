@@ -189,8 +189,9 @@ that declare =acceptsInlineCatalogs= can then use them.
   (=a2ui_function_response=), while AG-UI and file replay fail closed
   with =RENDERER_FUNCTION_UNAVAILABLE=.  Component props are validated
   against catalog schemas (=VALIDATION_ERROR=, invalid components show
-  =⟪invalid: ...⟫=), and every received and sent wire frame is recorded
-  in the protocol log via =a2ui--log-frame=.
+  =⟪invalid: ...⟫=); A2A/AG-UI and MCP request and response frames are
+  recorded in the protocol log via =a2ui--log-frame=, except MCP
+  notifications sent when no tool is bound.
 
 * Tests
 

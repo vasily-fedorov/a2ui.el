@@ -266,7 +266,7 @@ MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый тр
 |---|---|
 | v0.8 | `userAction {name, surfaceId, sourceComponentId, timestamp, context}` |
 | v0.9 / v0.9.1 | `action {name, surfaceId, sourceComponentId, timestamp, context}` |
-| v1.0 | `action {...}` + при необходимости `callAgentFunction` / `rendererFunctionResponse` |
+| v1.0 | `action {...}` (исходящий `callAgentFunction` не реализован; `rendererFunctionResponse` уходит отдельным ответом на `callRendererFunction`) |
 
 `context`: массив `{key, value}` из компонента разрешается в объект на отправке.
 `sendDataModel` → снимок корня data model кладётся в metadata транспорта.
@@ -282,7 +282,8 @@ MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый тр
 `VALIDATION_ERROR`.
 Ошибки рендерятся в секцию `⚠` в конце буфера и всегда пишутся в лог соединения.
 Предупреждения (`UNKNOWN_MESSAGE`, `RENDERER_FUNCTION_UNAVAILABLE`,
-`INVALID_FUNCTION_RESPONSE`, `ACTIVITY_DELTA_UNKNOWN`, `ACTIVITY_DELTA_INVALID`)
+`INVALID_FUNCTION_CALL`, `INVALID_FUNCTION_RESPONSE`, `ACTIVITY_DELTA_UNKNOWN`,
+`ACTIVITY_DELTA_INVALID`)
 пишутся в лог соединения через `a2ui--report-warning` и не ставят `last-error`.
 
 Проверка схем компонентов: `a2ui--standard-component-schemas` задаёт `required` и типы
