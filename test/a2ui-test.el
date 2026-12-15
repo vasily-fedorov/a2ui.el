@@ -719,18 +719,23 @@
       (should (string-match-p "unknown: NoSuchWidget (root)" (buffer-string))))))
 
 (ert-deftest a2ui-no-edit-guard ()
-  (unwind-protect
-      (progn
-        (a2ui-register-component
-         "Probe" (lambda (_node _context _surface) (vui-text "text")))
-        (let ((buffer (a2ui-test--rendered
-                       '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
-                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\"}]}}"))))
-          (with-current-buffer buffer
-            (goto-char (point-max))
-            (should-error (a2ui--no-edit 1))
-            (should-not (a2ui--inside-field-p)))))
-    (a2ui-unregister-component "Probe")))
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"f\",\"t\"]},{\"id\":\"f\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/name\"}},{\"id\":\"t\",\"component\":\"Text\",\"text\":\"static\"}]"
+                  "{\"name\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (derived-mode-p 'a2ui-mode))
+      (goto-char (point-min))
+      (should (search-forward "Name: " nil t))
+      (let ((field (vui-field-at (point))))
+        (should field)
+        (goto-char (car (vui-element-bounds field)))
+        (insert "ok")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name")
+                       "ok")))
+      (goto-char (point-max))
+      (should-error (insert "x") :type 'text-read-only))))
 
 ;;; Regression tests for the R10 review findings
 
@@ -761,8 +766,8 @@
             (should (string-match-p "probe:TWO" (buffer-string))))))
     (a2ui-unregister-component "Probe")))
 
-(ert-deftest a2ui-render-container-keeps-child-node-prop ()
-  "Children must keep their own `a2ui-node' value under a container."
+(ert-deftest a2ui-render-container-renders-child-nodes ()
+  "Children inside a custom container render with their own VUI keys."
   (unwind-protect
       (progn
         ;; Not "Column": that name belongs to the standard catalog, and
@@ -783,56 +788,45 @@
                        '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                          "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestContainer\",\"children\":[\"c1\",\"c2\"]},{\"id\":\"c1\",\"component\":\"Probe\",\"label\":\"a\"},{\"id\":\"c2\",\"component\":\"Probe\",\"label\":\"b\"}]}}"))))
           (with-current-buffer buffer
-            (let ((values nil))
-              (goto-char (point-min))
-              (while (< (point) (point-max))
-                (let ((value (get-text-property (point) 'a2ui-node)))
-                  (when value (push value values)))
-                (goto-char (or (next-single-property-change
-                                (point) 'a2ui-node nil (point-max))
-                               (point-max))))
-              (setq values (delete-dups values))
-              (should (member "c1" values))
-              (should (member "c2" values))
-              (should (member "root" values))))))
+            (should (string-match-p "col:" (buffer-string)))
+            (goto-char (point-min))
+            (should (search-forward "probe:a" nil t))
+            (let ((key (vui-key-at (1- (point)))))
+              (should (eq (car key) 'a2ui))
+              (should (equal (car (nth 3 key)) "c1")))
+            (goto-char (point-min))
+            (should (search-forward "probe:b" nil t))
+            (let ((key (vui-key-at (1- (point)))))
+              (should (eq (car key) 'a2ui))
+              (should (equal (car (nth 3 key)) "c2"))))))
     (a2ui-unregister-component "TestContainer")
     (a2ui-unregister-component "Probe")))
 
 (ert-deftest a2ui-render-partial-redraw-keeps-field-live ()
-  "A partial redraw must not unregister fields it did not redraw."
-  (unwind-protect
-      (progn
-        (a2ui-register-component
-         "TestBox" (lambda (node _context _surface)
-                     (apply #'vui-vstack
-                            (a2ui-render-children node "children" _context))))
-        (a2ui-register-component
-         "Field" (lambda (node _context _surface)
-                   (let ((value (or (a2ui-node-string
-                                     node "value" _context _surface)
-                                    "")))
-                     (vui-text (format "field:%s" value)))))
-        (let* ((conn (a2ui-test--conn))
-               (buffer (a2ui--buffer-create conn)))
-          (dolist (message
-                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
-                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestBox\",\"children\":[\"f1\",\"f2\"]},{\"id\":\"f1\",\"component\":\"Field\",\"value\":\"one\"},{\"id\":\"f2\",\"component\":\"Field\",\"value\":\"two\"}]}}"))
-            (a2ui-apply-result
-             conn (a2ui-handle-message conn (a2ui-json-parse message))))
-          (a2ui--flush conn)
-          (with-current-buffer buffer
-            (should (= (length widget-field-list) 2))
-            (a2ui--widget-reset)
-            (widget-setup)
-            (should (= (length widget-field-list) 2))
-            (goto-char (point-min))
-            (search-forward "two")
-            (goto-char (match-end 0))
-            (insert "!")
-            (should (string-match-p "two!" (buffer-string)))
-            (should (= (length widget-field-list) 2)))))
-    (a2ui-unregister-component "TestBox")
-    (a2ui-unregister-component "Field")))
+  "Two rendered fields both stay live and typing in the second edits it."
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"f1\",\"f2\"]},{\"id\":\"f1\",\"component\":\"TextField\",\"label\":\"A\",\"value\":{\"path\":\"/a\"}},{\"id\":\"f2\",\"component\":\"TextField\",\"label\":\"B\",\"value\":{\"path\":\"/b\"}}]"
+                  "{\"a\":\"one\",\"b\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "A: " nil t))
+      (let* ((first (vui-field-at (point)))
+             (first-key (and first (vui-element-get first :vui-key))))
+        (should first)
+        (should (equal (vui-field-value first-key) "one"))
+        (goto-char (point-min))
+        (should (search-forward "B: " nil t))
+        (let* ((second (vui-field-at (point)))
+               (second-key (vui-element-get second :vui-key)))
+          (should second)
+          (goto-char (car (vui-element-bounds second)))
+          (insert "two")
+          (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/b")
+                         "two"))
+          (should (equal (vui-field-value second-key) "two"))
+          (should (equal (vui-field-value first-key) "one")))))))
 
 ;;; Incremental patching and focus
 
@@ -855,45 +849,40 @@ through `a2ui-apply-result', so tests must do both."
                   (apply #'vui-vstack
                          (a2ui-render-children node "children" _context)))))
 
-(ert-deftest a2ui-patch-only-dirty-region ()
+(ert-deftest a2ui-update-components-renders-changed-node ()
   (unwind-protect
       (progn
         (a2ui-test--register-probes)
-        (let* ((conn (a2ui-test--conn))
-               (buffer (a2ui--buffer-create conn)))
-          (setq a2ui--render-synchronously t)
-          (a2ui-test--apply
-           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
-          (a2ui-test--apply
-           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"one\"},{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"two\"}]}}")
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"TestColumn\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"one\"},{\"id\":\"b\",\"component\":\"Probe\",\"label\":\"two\"}]"))
+               (conn (nth 0 result))
+               (buffer (nth 1 result))
+               (surface (nth 2 result)))
           (with-current-buffer buffer
+            (should (string-match-p "probe:one" (buffer-string)))
             (should (string-match-p "probe:two" (buffer-string)))
-            (let* ((surface (a2ui--surface-get conn "s"))
-                   (region (a2ui--node-region surface "b"))
-                   (start (marker-position (car region))))
-              ;; Mark the untouched sibling; patching "a" must not
-              ;; erase it.  Property changes must ignore widget
-              ;; modification hooks, or they look like user edits.
-              (let ((inhibit-modification-hooks t))
-                (put-text-property start (1+ start) 'a2ui-probe t))
-              (a2ui-test--apply
-               conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}")
-              (should (string-match-p "probe:ONE" (buffer-string)))
-              (should (string-match-p "probe:two" (buffer-string)))
-              (should (get-text-property start 'a2ui-probe))))))
+            (a2ui-test--apply
+             conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"a\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}")
+            (vui-flush-sync)
+            (should (string-match-p "probe:ONE" (buffer-string)))
+            (should (string-match-p "probe:two" (buffer-string)))
+            (should (> (a2ui--surface-revision surface) 0)))))
     (a2ui-unregister-component "Probe")
     (a2ui-unregister-component "TestColumn")))
 
-(ert-deftest a2ui-dirty-roots-collapse-to-ancestor ()
-  (let* ((conn (a2ui-test--conn))
-         (surface (a2ui--surface-ensure conn "s" "v0.9")))
-    (a2ui--surface-set-components
-     surface
-     (a2ui-json-parse "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"mid\"]},{\"id\":\"mid\",\"component\":\"Column\",\"children\":[\"leaf\"]},{\"id\":\"leaf\",\"component\":\"Text\",\"text\":\"x\"}]")
-     "v0.9")
-    (should (equal (a2ui--dirty-roots surface '("leaf")) '("leaf")))
-    (should (equal (a2ui--dirty-roots surface '("leaf" "mid")) '("mid")))
-    (should (equal (a2ui--dirty-roots surface '("root" "leaf")) '("root")))))
+(ert-deftest a2ui-render-nested-component-update ()
+  "Updating a nested leaf re-renders its new text."
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"mid\"]},{\"id\":\"mid\",\"component\":\"Column\",\"children\":[\"leaf\"]},{\"id\":\"leaf\",\"component\":\"Text\",\"text\":\"x\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "x" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"leaf\",\"component\":\"Text\",\"text\":\"y\"}]}}")
+      (vui-flush-sync)
+      (should (string-match-p "y" (buffer-string)))
+      (should-not (string-match-p "x" (buffer-string))))))
 
 (ert-deftest a2ui-patch-restores-focus ()
   (unwind-protect
@@ -951,10 +940,9 @@ through `a2ui-apply-result', so tests must do both."
                     :paths)
                    '("/user/name")))))
 
-(ert-deftest a2ui-patch-keeps-ancestor-regions-intact ()
-  ;; Deleting a child's region collapses its ancestors' end markers to
-  ;; the patch start.  Without repair, shrinking the parent afterwards
-  ;; leaves the patched child's stale text in the buffer.
+(ert-deftest a2ui-render-shrinking-container-removes-child ()
+  ;; Shrinking a container after one child was updated must drop the
+  ;; removed child's text, and a full redraw must not resurrect it.
   (unwind-protect
       (progn
         (a2ui-test--register-probes)
@@ -988,23 +976,20 @@ through `a2ui-apply-result', so tests must do both."
     (a2ui-unregister-component "TestColumn")))
 
 (ert-deftest a2ui-parents-understand-explicit-child-lists ()
-  ;; v0.8 wraps children as {"explicitList": [...]}; the parent map
-  ;; must read it, or a container missing from that map cannot absorb
-  ;; its descendants in the dirty set, and every changed child is
-  ;; patched separately.
-  (let* ((conn (a2ui-test--conn))
-         (surface (a2ui--surface-ensure conn "s" "v0.8")))
-    (a2ui--surface-set-components
-     surface
-     (a2ui-json-parse
-      "[{\"id\":\"root\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"a\",\"b\"]}}}},{\"id\":\"a\",\"component\":{\"Text\":{\"text\":\"one\"}}},{\"id\":\"b\",\"component\":{\"Text\":{\"text\":\"two\"}}}]")
-     "v0.8")
-    (let ((parents (a2ui--surface-parents surface)))
-      (should (equal (gethash "a" parents) "root"))
-      (should (equal (gethash "b" parents) "root")))
-    (should (equal (a2ui--dirty-roots surface '("root" "a" "b"))
-                   '("root")))
-    (should (equal (a2ui--dirty-roots surface '("a" "b")) '("a" "b")))))
+  ;; v0.8 wraps children as {"explicitList": [...]}; rendering and
+  ;; shrinking such a container must follow the explicit list.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"a\",\"b\"]}}}},{\"id\":\"a\",\"component\":{\"Text\":{\"text\":\"one\"}}},{\"id\":\"b\",\"component\":{\"Text\":{\"text\":\"two\"}}}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "one" (buffer-string)))
+      (should (string-match-p "two" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":{\"Column\":{\"children\":{\"explicitList\":[\"a\"]}}}}]}}")
+      (vui-flush-sync)
+      (should (string-match-p "one" (buffer-string)))
+      (should-not (string-match-p "two" (buffer-string))))))
 
 ;;; Container widgets
 ;;
@@ -1054,6 +1039,46 @@ through `a2ui-apply-result', so tests must do both."
           (with-current-buffer buffer
             (should (string-match-p "probe-vnode" (buffer-string))))))
     (a2ui-unregister-component "VnodeProbe")))
+
+(ert-deftest a2ui-plugin-vnode-component-with-state ()
+  (unwind-protect
+      (progn
+        (vui-defcomponent a2ui-test-counter ()
+          :state ((count 0))
+          :render
+          (vui-button (format "count:%d" count)
+                      :key 'inc
+                      :on-click (lambda () (vui-set-state :count #'1+))))
+        (a2ui-register-component
+         "Counter" (lambda (_node _context _surface)
+                     (vui-component 'a2ui-test-counter :key 'counter)))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"Counter\"}]"))
+               (buffer (nth 1 result)))
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (should (search-forward "count:0" nil t))
+            (goto-char (match-beginning 0))
+            (should (vui-activate (point)))
+            (vui-flush-sync)
+            (goto-char (point-min))
+            (should (search-forward "count:1" nil t)))))
+    (a2ui-unregister-component "Counter")))
+
+(ert-deftest a2ui-plugin-children-helper-returns-vnodes ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "VnodeBox" (lambda (node context _surface)
+                      (apply #'vui-vstack
+                             (a2ui-render-children node "children" context))))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"VnodeBox\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"Text\",\"text\":\"A\"},{\"id\":\"b\",\"component\":\"Text\",\"text\":\"B\"}]"))
+               (buffer (nth 1 result)))
+          (with-current-buffer buffer
+            (should (string-match-p "A" (buffer-string)))
+            (should (string-match-p "B" (buffer-string))))))
+    (a2ui-unregister-component "VnodeBox")))
 
 (ert-deftest a2ui-vui-renders-updated-surface-text ()
   (let* ((result (a2ui-test--render-surface
@@ -1151,22 +1176,6 @@ through `a2ui-apply-result', so tests must do both."
       (vui-flush-sync)
       (should (string-match-p "modal body" (buffer-string))))))
 
-(ert-deftest a2ui-repair-region-ends-grows-detached-markers ()
-  ;; A region end marker with no position covers nothing, so repair must
-  ;; treat it as an infinite deficit instead of skipping it.
-  (let* ((conn (a2ui-test--conn))
-         (surface (a2ui--surface-ensure conn "s" "v1.0"))
-         (dead (generate-new-buffer " *a2ui-dead*"))
-         (end (with-current-buffer dead (copy-marker 1))))
-    (kill-buffer dead)
-    (should-not (marker-position end))
-    (puthash (a2ui--instance-key "root") (cons (copy-marker 1) end)
-             (a2ui--surface-regions surface))
-    (with-temp-buffer
-      (insert "abcdef")
-      (a2ui--repair-region-ends surface "root" 5)
-      (should (= (marker-position end) 5)))))
-
 (ert-deftest a2ui-widget-row-renders-templates ()
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Row\",\"children\":{\"componentId\":\"item\",\"path\":\"/items\"}},{\"id\":\"item\",\"component\":\"TestText\",\"text\":{\"path\":\"name\"}}]"
@@ -1175,134 +1184,102 @@ through `a2ui-apply-result', so tests must do both."
     (with-current-buffer buffer
       (should (string-match-p "Alpha  Beta" (buffer-string))))))
 
-(ert-deftest a2ui-widget-parent-edges-single-id-and-tabs ()
-  ;; `child', v1.0 `tabs' and v0.8 `tabItems' all reference children
-  ;; through IR forms such as (:lit "inner"), so a `stringp' test on the
-  ;; unwrapped property never matched and every parent edge was lost.
-  (let* ((conn (a2ui-test--conn))
-         (card (a2ui--surface-ensure conn "card" "v1.0"))
-         (tabs10 (a2ui--surface-ensure conn "tabs10" "v1.0"))
-         (tabs08 (a2ui--surface-ensure conn "tabs08" "v0.8")))
-    (a2ui--surface-set-components
-     card
-     (a2ui-json-parse
-      "[{\"id\":\"root\",\"component\":\"Card\",\"child\":\"inner\"},{\"id\":\"inner\",\"component\":\"Column\",\"children\":[]}]")
-     "v1.0")
-    (a2ui--surface-set-components
-     tabs10
-     (a2ui-json-parse
-      "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"one\"},{\"id\":\"t2\",\"component\":\"Text\",\"text\":\"two\"}]")
-     "v1.0")
-    (a2ui--surface-set-components
-     tabs08
-     (a2ui-json-parse
-      "[{\"id\":\"root\",\"component\":{\"Tabs\":{\"tabItems\":[{\"title\":\"One\",\"child\":\"t1\"}]}}},{\"id\":\"t1\",\"component\":{\"Text\":{\"text\":\"one\"}}}]")
-     "v0.8")
-    (let ((card-parents (a2ui--surface-parents card))
-          (tabs10-parents (a2ui--surface-parents tabs10))
-          (tabs08-parents (a2ui--surface-parents tabs08)))
-      (should (equal (gethash "inner" card-parents) "root"))
-      (should-not (gethash "root" card-parents))
-      (should (equal (gethash "t1" tabs10-parents) "root"))
-      (should (equal (gethash "t2" tabs10-parents) "root"))
-      (should-not (gethash "root" tabs10-parents))
-      (should (equal (gethash "t1" tabs08-parents) "root"))
-      (should-not (gethash "root" tabs08-parents)))))
+(ert-deftest a2ui-widget-card-and-tabs-child-shapes ()
+  ;; `child', v1.0 `tabs' and v0.8 `tabItems' all reference children;
+  ;; each shape must render its child, not just record a parent edge.
+  (let* ((card (nth 1 (a2ui-test--render-surface
+                       "[{\"id\":\"root\",\"component\":\"Card\",\"child\":\"inner\"},{\"id\":\"inner\",\"component\":\"Text\",\"text\":\"card inner\"}]")))
+         (tabs10 (nth 1 (a2ui-test--render-surface
+                         "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"Text\",\"text\":\"tab two body\"}]")))
+         (conn (a2ui-test--conn))
+         (tabs08 (a2ui--buffer-create conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply
+     conn "{\"version\":\"v0.8\",\"beginRendering\":{\"surfaceId\":\"s\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"version\":\"v0.8\",\"surfaceUpdate\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":{\"Tabs\":{\"tabItems\":[{\"title\":\"One\",\"child\":\"t1\"}]}}},{\"id\":\"t1\",\"component\":{\"Text\":{\"text\":\"tab v08 body\"}}}]}}")
+    (with-current-buffer card
+      (should (string-match-p "card inner" (buffer-string))))
+    (with-current-buffer tabs10
+      (should (string-match-p "One" (buffer-string)))
+      (should (string-match-p "tab one body" (buffer-string)))
+      (should-not (string-match-p "tab two body" (buffer-string))))
+    (unwind-protect
+        (with-current-buffer tabs08
+          (should (string-match-p "One" (buffer-string)))
+          (should (string-match-p "tab v08 body" (buffer-string))))
+      (kill-buffer tabs08))))
+
+(defconst a2ui-test--tabs-components
+  "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"Text\",\"text\":\"tab two body\"}]"
+  "Tabs surface used by state and recreate tests.")
 
 (ert-deftest a2ui-widget-state-isolated-per-buffer ()
-  ;; Widget state is keyed by the rendering buffer, so two connections
-  ;; whose surfaces are both named "s" must not share it.
-  (let* ((conn-a (a2ui-test--conn))
-         (conn-b (a2ui-test--conn))
-         (buffer-a (a2ui--buffer-create conn-a))
-         (buffer-b (a2ui--buffer-create conn-b))
-         (surface-a (a2ui--surface-ensure conn-a "s" "v1.0"))
-         (surface-b (a2ui--surface-ensure conn-b "s" "v1.0")))
+  ;; VUI component state is mounted per buffer, so two connections whose
+  ;; surfaces are both named "s" must not share their active tab.
+  (let* ((buffer-a (nth 1 (a2ui-test--render-surface
+                           a2ui-test--tabs-components)))
+         (buffer-b (nth 1 (a2ui-test--render-surface
+                           a2ui-test--tabs-components))))
     (unwind-protect
         (progn
           (with-current-buffer buffer-a
-            (a2ui--set-state surface-a "tabs" "active" 1))
+            (goto-char (point-min))
+            (should (search-forward "Two" nil t))
+            (should (vui-activate (match-beginning 0)))
+            (vui-flush-sync)
+            (should (string-match-p "tab two body" (buffer-string)))
+            (should-not (string-match-p "tab one body" (buffer-string))))
           (with-current-buffer buffer-b
-            (should (= (a2ui--state surface-b "tabs" "active" 0) 0)))
-          (with-current-buffer buffer-a
-            (should (= (a2ui--state surface-a "tabs" "active" 0) 1))))
+            (should (string-match-p "tab one body" (buffer-string)))
+            (should-not (string-match-p "tab two body" (buffer-string)))))
       (kill-buffer buffer-a)
-      (kill-buffer buffer-b)
-      ;; Writing after the buffers die prunes their entries.
-      (a2ui--widget-state-prune)
-      (let ((left 0))
-        (maphash (lambda (key _value)
-                   (when (memq (car key) (list buffer-a buffer-b))
-                     (setq left (1+ left))))
-                 a2ui--widget-state)
-        (should (= left 0))))))
+      (kill-buffer buffer-b))))
 
 (ert-deftest a2ui-render-surface-state-resets-after-recreate ()
-  "A surface recreated with the same id must not inherit widget state."
-  (let* ((conn (a2ui-test--conn))
-         (buffer (a2ui--buffer-create conn)))
+  "A surface recreated with the same id must not inherit active-tab state."
+  (let* ((result (a2ui-test--render-surface a2ui-test--tabs-components))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
     (unwind-protect
         (progn
-          (setq a2ui--render-synchronously t)
-          (dolist (message
-                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
-                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"tab two body\"}]}}"))
-            (a2ui-apply-result
-             conn (a2ui-handle-message conn (a2ui-json-parse message))))
           (with-current-buffer buffer
-            (let ((first (a2ui--surface-get conn "s")))
-              (a2ui--set-state first "root" "active" 1)
-              (should (= (a2ui--state first "root" "active" 0) 1))
-              ;; Delete and recreate with the same id on the same buffer.
-              (a2ui-apply-result
-               conn (a2ui-handle-message
-                     conn (a2ui-json-parse
-                           "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")))
-              (a2ui-apply-result
-               conn (a2ui-handle-message
-                     conn (a2ui-json-parse
-                           "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")))))
-          (let ((fresh (a2ui--surface-get conn "s")))
-            (should fresh)
-            (with-current-buffer buffer
-              (should (= (a2ui--state fresh "root" "active" 0) 0)))))
+            (goto-char (point-min))
+            (should (search-forward "Two" nil t))
+            (should (vui-activate (match-beginning 0)))
+            (vui-flush-sync)
+            (should (string-match-p "tab two body" (buffer-string)))
+            ;; Delete and recreate with the same id on the same buffer.
+            (a2ui-test--apply
+             conn "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")
+            (vui-flush-sync)
+            (should-not (a2ui--surface-get conn "s"))
+            (a2ui-test--apply
+             conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+            (a2ui-test--apply
+             conn (format "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
+                          a2ui-test--tabs-components))
+            (vui-flush-sync)
+            (should (string-match-p "tab one body" (buffer-string)))
+            (should-not (string-match-p "tab two body" (buffer-string)))))
       (kill-buffer buffer))))
 
-(ert-deftest a2ui-render-delete-surface-prunes-widget-state ()
-  "Drop every widget-state entry of the deleted surface."
-  (let* ((conn (a2ui-test--conn))
-         (buffer (a2ui--buffer-create conn)))
+(ert-deftest a2ui-render-delete-surface-removes-output ()
+  "Deleting a surface removes its rendered output and bookkeeping."
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"gone soon\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
     (unwind-protect
         (progn
-          (setq a2ui--render-synchronously t)
-          (dolist (message
-                   '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
-                     "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"TestText\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"TestText\",\"text\":\"tab two body\"}]}}"))
-            (a2ui-apply-result
-             conn (a2ui-handle-message conn (a2ui-json-parse message))))
           (with-current-buffer buffer
-            (a2ui--set-state (a2ui--surface-get conn "s") "root" "active" 1)
-            (a2ui-apply-result
-             conn (a2ui-handle-message
-                   conn (a2ui-json-parse
-                         "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")))
-            (let ((left 0))
-              (maphash (lambda (key _value)
-                         (when (and (eq (nth 0 key) buffer)
-                                    (equal (nth 1 key) "s"))
-                           (setq left (1+ left))))
-                       a2ui--widget-state)
-              (should (= left 0)))))
+            (should (string-match-p "gone soon" (buffer-string)))
+            (a2ui-test--apply
+             conn "{\"deleteSurface\":{\"surfaceId\":\"s\"}}")
+            (vui-flush-sync)
+            (should-not (a2ui--surface-get conn "s"))
+            (should-not (string-match-p "gone soon" (buffer-string)))))
       (kill-buffer buffer))))
-
-(ert-deftest a2ui-child-refs-returns-only-ids ()
-  "A tab array must not leak its {title, child} objects as child refs."
-  (let ((node (a2ui--normalize-component
-               "v1.0"
-               (a2ui-json-parse
-                "{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"A\",\"child\":\"t1\"},{\"title\":\"B\",\"child\":\"t2\"}]}"))))
-    (should (equal (a2ui--child-refs node "tabs") '("t1" "t2")))
-    (should (seq-every-p #'stringp (a2ui--child-refs node "tabs")))))
 
 ;;; Display widgets
 
@@ -1488,18 +1465,10 @@ through `a2ui-apply-result', so tests must do both."
 
 ;;; Interactive widgets
 
-(defun a2ui-test--find-widget (predicate)
-  "Return the first widget in the buffer matching PREDICATE."
-  (let ((found nil)
-        (position (point-min)))
-    (save-excursion
-      (while (and (not found) (< position (point-max)))
-        (goto-char position)
-        (let ((widget (widget-at position)))
-          (when (and widget (funcall predicate widget))
-            (setq found widget)))
-        (setq position (1+ position))))
-    found))
+(defun a2ui-test--field-value-end (field)
+  "Return the position at the end of FIELD's current value."
+  (+ (car (vui-element-bounds field))
+     (length (or (vui-field-value (vui-element-get field :vui-key)) ""))))
 
 (defun a2ui-test--log-text (&rest names)
   "Return the concatenated contents of the buffers NAMES."
@@ -1588,7 +1557,7 @@ through `a2ui-apply-result', so tests must do both."
       (should (search-forward "Key: " nil t))
       (let ((field (vui-field-at (point))))
         (should field)
-        (should (widget-get field :secret))
+        (should (vui-element-get field :secret))
         (goto-char (car (vui-element-bounds field)))
         (insert "s3cret")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/key")
@@ -1816,12 +1785,12 @@ through `a2ui-apply-result', so tests must do both."
       (let ((field (vui-field-at (point))))
         (should field)
         (delete-region (car (vui-element-bounds field))
-                       (widget-field-text-end field))
+                       (a2ui-test--field-value-end field))
         (insert "2026-13")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
         (delete-region (car (vui-element-bounds field))
-                       (widget-field-text-end field))
+                       (a2ui-test--field-value-end field))
         (insert "2026-02-03")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-02-03"))))))
@@ -1852,13 +1821,13 @@ through `a2ui-apply-result', so tests must do both."
         (should field)
         ;; Partially clear the field: a half-typed date must not reach
         ;; the data model.
-        (goto-char (widget-field-text-end field))
+        (goto-char (a2ui-test--field-value-end field))
         (delete-region (car (vui-element-bounds field)) (point))
         (insert "2026-13")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
         (delete-region (car (vui-element-bounds field))
-                       (widget-field-text-end field))
+                       (a2ui-test--field-value-end field))
         (insert "2026-02-03")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-02-03"))))))
@@ -1920,7 +1889,9 @@ through `a2ui-apply-result', so tests must do both."
                      "http://x/y.png"))
       (goto-char (point-min))
       (search-forward "icon: ?")
-      (should (equal (get-text-property (1- (point)) 'a2ui-node) "i")))))
+      (let ((key (vui-key-at (1- (point)))))
+        (should (eq (car key) 'a2ui))
+        (should (equal (car (nth 3 key)) "i"))))))
 
 (ert-deftest a2ui-widget-json-mode-exists ()
   ;; `json-mode' is not part of Emacs 30, so a json block silently lost
@@ -2067,115 +2038,152 @@ put JSON null into the model: `updateDataModel' deletes the key."
                  (regexp-quote (format "[−] %d/10 [+]" expected))
                  (substring-no-properties (buffer-string))))))))
 
-(ert-deftest a2ui-render-patch-keeps-field-markers-ordered ()
-  ;; Deleting a node that contains a live field collapses the field's
-  ;; overlay to a zero-length stub.  Keeping the stub alive made the
-  ;; next `widget-setup' invert the fresh field's markers (from > to),
-  ;; after which every keystroke signalled text-read-only.
+(ert-deftest a2ui-render-removed-field-keeps-editing-live ()
+  ;; Removing a node that contains a live field leaves the rest of the
+  ;; surface editable, and adding the field back still accepts edits.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"tl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"tl\",\"component\":\"Text\",\"text\":\"tail\"}]"
                   "{\"v\":5}"))
+         (conn (nth 0 result))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let* ((field (a2ui-test--find-widget
-                     (lambda (widget) (eq (widget-type widget) 'editable-field))))
-             (from (and field (marker-position (widget-get field :from))))
-             (to (and field (marker-position (widget-get field :to)))))
+      (goto-char (point-min))
+      (should (search-forward "Name: " nil t))
+      (let* ((field (vui-field-at (point)))
+             (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (should (< from to))
-        ;; Point outside the field, so the old skip-at-point rule does
-        ;; not hide the corruption.
+        (should (equal (vui-field-value field-key) "5"))
+        (a2ui-test--apply
+         conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tl\"]}]}}")
+        (vui-flush-sync)
+        (should-not (vui-field-value field-key))
+        (should (string-match-p "tail" (buffer-string)))
+        (a2ui-test--apply
+         conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"tl\"]}]}}")
+        (vui-flush-sync)
         (goto-char (point-min))
-        (should-not (a2ui--inside-field-p))
-        (should (a2ui--patch-node surface "tf"))
-        (let ((live (a2ui-test--find-widget
-                     (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+        (should (search-forward "Name: " nil t))
+        (let ((live (vui-field-at (point))))
           (should live)
-          (should (< (marker-position (widget-get live :from))
-                     (marker-position (widget-get live :to))))
-          (goto-char (widget-field-start live))
-          (should-not (condition-case nil (progn (insert "z") nil) (error t)))
-          (should (equal (widget-value live) "z5")))))))
+          (goto-char (car (vui-element-bounds live)))
+          (insert "z")
+          (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
+                         "z5"))
+          (should (string-match-p "tail" (buffer-string))))))))
 
-(ert-deftest a2ui-widget-text-field-keeps-typed-text-when-sibling-writes ()
-  ;; Typed characters live in the field's overlay but outside the node's
-  ;; tagged span, so `get-text-property' at point returns nil while the
-  ;; caret sits in them.  The field was then not recognised as the node
-  ;; containing point and got rebuilt from the model, discarding the
-  ;; edit in progress.
+(ert-deftest a2ui-widget-text-field-is-controlled-from-model ()
+  ;; A sibling write updates the model, and the field then shows the
+  ;; model value rather than keeping stale local text.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"v\":5}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+      (goto-char (point-min))
+      (should (search-forward "Name: " nil t))
+      (let* ((field (vui-field-at (point)))
+             (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (goto-char (widget-field-start field))
+        (goto-char (car (vui-element-bounds field)))
         (insert "abc")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
                        "abc5"))
-        ;; Point inside the typed text: the character there carries no
-        ;; `a2ui-node' property, which is what broke the lookup.
-        (goto-char (widget-field-start field))
-        (should-not (get-text-property (point) 'a2ui-node))
-        (widget-apply-action
-         (a2ui-test--find-widget
-          (lambda (widget)
-            (and (eq (widget-type widget) 'push-button)
-                 (equal (widget-get widget :tag) "+")))))
-        ;; The Slider counts from 0: its press advances the model to 1.
+        (goto-char (point-min))
+        (should (search-forward "[+]" nil t))
+        (should (vui-activate (match-beginning 0)))
+        (vui-flush-sync)
+        ;; The Slider counts from 0 and writes 1 to the model.
         (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1))
-        ;; The field kept its own text instead of taking the model value.
-        (let ((live (a2ui-test--find-widget
-                     (lambda (widget) (eq (widget-type widget) 'editable-field)))))
-          (should live)
-          (should (equal (widget-value live) "abc5"))
-          (should-not (condition-case nil (progn (insert "d") nil) (error t)))
-          (should (equal (widget-value live) "dabc5")))))))
+        ;; After the flush the field reflects the model value.
+        (should (equal (vui-field-value field-key) "1"))))))
 
-(ert-deftest a2ui-widget-node-containing-point-falls-back-to-regions ()
-  ;; The lookup must name the field's node while the caret sits in text
-  ;; that carries no `a2ui-node' property.
+(ert-deftest a2ui-surface-at-point-reads-vui-key ()
+  ;; vui-key-at names the surface from inside a live field and from
+  ;; another surface's text, so inspection commands find the right one.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/name\"}}]"
                   "{\"name\":\"\"}"))
+         (conn (nth 0 result))
          (buffer (nth 1 result))
-         (surface (nth 2 result)))
-    (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
-        (should field)
-        (goto-char (widget-field-start field))
-        (insert "hi")
-        (goto-char (widget-field-start field))
-        (should-not (get-text-property (point) 'a2ui-node))
-        (should (equal (a2ui--node-containing-point surface)
-                       (a2ui--instance-key "root")))))))
+         (surface (nth 2 result))
+         (data-buffer nil)
+         (json-buffer nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s2\",\"catalogId\":\"c\"}}")
+          (a2ui-test--apply
+           conn "{\"updateDataModel\":{\"surfaceId\":\"s2\",\"path\":\"/from\",\"value\":\"second surface\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s2\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":{\"path\":\"/from\"}}]}}")
+          (let ((surface2 (a2ui--surface-get conn "s2")))
+            (goto-char (point-min))
+            (should (search-forward "Name: " nil t))
+            (let ((field (vui-field-at (point))))
+              (should field)
+              (goto-char (car (vui-element-bounds field)))
+              (insert "hi")
+              (goto-char (car (vui-element-bounds field)))
+              (let ((key (vui-key-at (point))))
+                (should (eq (car key) 'a2ui))
+                (should (equal (nth 1 key) "s")))
+              (should (eq (a2ui--surface-at-point) surface)))
+            (goto-char (point-min))
+            (should (search-forward "second surface" nil t))
+            (let ((key (vui-key-at (match-beginning 0))))
+              (should (eq (car key) 'a2ui))
+              (should (equal (nth 1 key) "s2")))
+            (should (eq (a2ui--surface-at-point) surface2))
+            (setq data-buffer (a2ui-show-data-model))
+            (with-current-buffer data-buffer
+              (should (string-match-p "second surface" (buffer-string))))
+            (goto-char (point-min))
+            (should (search-forward "second surface" nil t))
+            (setq json-buffer (a2ui-show-surface-json))
+            (with-current-buffer json-buffer
+              (should (string-match-p "from" (buffer-string))))
+            ;; Point in unkeyed surface chrome falls back to the first
+            ;; surface of the connection.
+            (goto-char (point-min))
+            (should (eq (a2ui--surface-at-point) surface))))
+      (dolist (show-buffer (list data-buffer json-buffer))
+        (when (buffer-live-p show-buffer)
+          (kill-buffer show-buffer))))))
 
 ;;; Template instance identity
 
 (defun a2ui-test--key-for (surface id context)
   "Return the instance key of SURFACE for component ID at CONTEXT.
-Scans `a2ui--surface-regions' because the container part of the key
+Scans `a2ui--surface-rendered' because the container part of the key
 comes from the render tree, which tests should not hard-code.  The
 keys are sorted deterministically so the choice is stable."
   (let ((found nil))
-    (maphash (lambda (key _region)
+    (maphash (lambda (key _value)
                (when (and (stringp (car key))
                           (equal (nth 0 key) id)
                           (equal (nth 1 key) context))
                  (push key found)))
-             (a2ui--surface-regions surface))
+             (a2ui--surface-rendered surface))
     (car (sort found (lambda (a b)
                        (string< (format "%S" a) (format "%S" b)))))))
 
-(ert-deftest a2ui-template-instance-regions ()
-  ;; One component description rendered per array element must own one
-  ;; region per element, keyed by the iterator path; otherwise a patch
-  ;; aimed at one item rebuilds a sibling.
+(defun a2ui-test--keys-for-id (surface id)
+  "Return every rendered instance key of SURFACE for component ID."
+  (let ((found nil))
+    (maphash (lambda (key _value)
+               (when (and (stringp (car key))
+                          (equal (nth 0 key) id))
+                 (push key found)))
+             (a2ui--surface-rendered surface))
+    (sort found (lambda (a b)
+                  (string< (format "%S" a) (format "%S" b))))))
+
+(ert-deftest a2ui-template-renders-per-item ()
+  ;; One component description rendered per array element must produce
+  ;; one rendered instance per element, keyed by the iterator path.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
@@ -2183,31 +2191,22 @@ keys are sorted deterministically so the choice is stable."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (dolist (path '("/items/0" "/items/1" "/items/2"))
-      (let* ((key (a2ui-test--key-for surface "row" path))
-             (region (and key (a2ui--node-region surface key)))
-             (covered (and region
-                           (with-current-buffer buffer
-                             (string-trim
-                              (buffer-substring-no-properties
-                               (marker-position (car region))
-                               (marker-position (cdr region))))))))
+      (let ((key (a2ui-test--key-for surface "row" path)))
         (should key)
         (should (equal (nth 0 key) "row"))
-        (should (equal (nth 1 key) path))
-        (should region)
-        (should (equal covered
-                       (nth (cl-position path '("/items/0" "/items/1" "/items/2")
-                                         :test #'equal)
-                            '("alpha" "beta" "gamma"))))))
-    ;; Patching row 1 in place must leave row 0's region object alone.
-    (let* ((row0-key (a2ui-test--key-for surface "row" "/items/0"))
-           (row0-region (a2ui--node-region surface row0-key)))
-      (should row0-region)
-      (with-current-buffer buffer
-        (a2ui-test--apply
-         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
-        (should (string-match-p "BETA2" (buffer-string)))
-        (should (eq (a2ui--node-region surface row0-key) row0-region))))))
+        (should (equal (nth 1 key) path))))
+    (should (= (length (a2ui-test--keys-for-id surface "row")) 3))
+    (with-current-buffer buffer
+      (should (string-match-p "alpha" (buffer-string)))
+      (should (string-match-p "beta" (buffer-string)))
+      (should (string-match-p "gamma" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+      (vui-flush-sync)
+      (should (string-match-p "BETA2" (buffer-string)))
+      (should (string-match-p "alpha" (buffer-string)))
+      (should (string-match-p "gamma" (buffer-string)))
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 3)))))
 
 (ert-deftest a2ui-template-nested-relative-paths ()
   ;; A template inside a template binds relative to the resolved array
@@ -2218,86 +2217,66 @@ keys are sorted deterministically so the choice is stable."
                   "{\"outer\":[{\"name\":\"A\",\"inner\":[{\"name\":\"A1\"}]}]}"))
          (buffer (nth 1 result))
          (surface (nth 2 result))
-         (regions (a2ui--surface-regions surface))
-         (templates (a2ui--surface-templates surface))
          (cell-key (a2ui-test--key-for surface "cell" "/outer/0/inner/0"))
-         (root-key (a2ui-test--key-for surface "root" nil))
          (inner-key (a2ui-test--key-for surface "inner-list" "/outer/0")))
     (with-current-buffer buffer
       (should (string-match-p "A1" (buffer-string))))
     (should cell-key)
     (should (equal (nth 0 cell-key) "cell"))
     (should (equal (nth 1 cell-key) "/outer/0/inner/0"))
-    (should (gethash cell-key regions))
-    (should root-key)
-    (should (equal (gethash root-key templates) "/outer"))
     (should inner-key)
     (should (equal (nth 0 inner-key) "inner-list"))
     (should (equal (nth 1 inner-key) "/outer/0"))
-    (should (equal (gethash inner-key templates) "/outer/0/inner"))
     ;; The unresolved shapes must not exist: `inner/0' is what the raw
-    ;; pointer produced, and `nil/0' is what a nil template path gives.
+    ;; pointer produced.
     (should-not (a2ui-test--key-for surface "cell" "inner/0"))
-    (let ((keys nil))
-      (maphash (lambda (key _value) (push (format "%s" key) keys)) regions)
-      (maphash (lambda (key _value) (push (format "%s" key) keys)) templates)
-      (should-not (cl-some (lambda (key) (string-match-p "nil/0" key)) keys)))))
+    (should (equal (a2ui-bindings-referencing surface "/outer/0/inner/0/name")
+                   '("cell")))
+    (should (equal (a2ui--referencing-instances surface "/outer/0/inner/0/name")
+                   (list cell-key)))))
 
-(ert-deftest a2ui-static-region-addressable-by-id ()
-  ;; A static node is keyed with its container, and both entry points
-  ;; must still accept the bare id.
+(ert-deftest a2ui-static-node-update-by-id ()
+  ;; A static child node is addressable by its component id when an
+  ;; update names only that node.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
+         (conn (nth 0 result))
          (buffer (nth 1 result))
-         (surface (nth 2 result))
-         (b-key (a2ui-test--key-for surface "b" nil))
-         (a-key (a2ui-test--key-for surface "a" nil))
-         (a-region (a2ui--node-region surface a-key)))
+         (surface (nth 2 result)))
     (with-current-buffer buffer
-      (should b-key)
-      (should a-key)
-      (should a-region)
-      (should (equal (nth 0 b-key) "b"))
-      (should (equal (nth 2 b-key) (a2ui--instance-key "root")))
-      (should (a2ui--node-region surface b-key))
-      (should (equal (a2ui--node-region surface "b")
-                     (a2ui--node-region surface b-key)))
-      (should (a2ui--patch-node surface "b"))
-      (should (eq (a2ui--node-region surface a-key) a-region))
+      (should (string-match-p "one" (buffer-string)))
       (should (string-match-p "two" (buffer-string)))
-      (should (string-match-p "one" (buffer-string))))))
+      (should (a2ui-test--key-for surface "b" nil))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"second\"}]}}")
+      (vui-flush-sync)
+      (should (string-match-p "second" (buffer-string)))
+      (should (string-match-p "one" (buffer-string)))
+      (should-not (string-match-p "two" (buffer-string))))))
 
 (ert-deftest a2ui-template-data-update-patches-one-instance ()
-  ;; A data change on one item's field must repaint that instance only:
-  ;; the sibling text survives and a property placed on row 0 proves
-  ;; that row 0 was not rebuilt.
+  ;; Updating one item's data path changes that row's text while the
+  ;; sibling rows keep their values.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
          (conn (nth 0 result))
          (buffer (nth 1 result))
-         (surface (nth 2 result))
-         (row-key (a2ui-test--key-for surface "row" "/items/0")))
+         (surface (nth 2 result)))
     (with-current-buffer buffer
-      (should row-key)
-      (let ((start (marker-position
-                    (car (a2ui--node-region surface row-key)))))
-        ;; Rendered text is read-only chrome, so the mark needs both
-        ;; bindings; the probe must not look like a user edit.
-        (let ((inhibit-modification-hooks t)
-              (inhibit-read-only t))
-          (put-text-property start (1+ start) 'a2ui-probe t))
-        (a2ui-test--apply
-         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
-        (should (string-match-p "BETA2" (buffer-string)))
-        (should (string-match-p "alpha" (buffer-string)))
-        (should (string-match-p "gamma" (buffer-string)))
-        (should (get-text-property start 'a2ui-probe))))))
+      (should (a2ui-test--key-for surface "row" "/items/0"))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+      (vui-flush-sync)
+      (should (string-match-p "BETA2" (buffer-string)))
+      (should (string-match-p "alpha" (buffer-string)))
+      (should (string-match-p "gamma" (buffer-string)))
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 3)))))
 
 (ert-deftest a2ui-template-array-grow-shrink ()
   ;; Reshaping the array repaints the container: growing adds the new
-  ;; instance, shrinking drops the removed ones without leaving a ghost
-  ;; region behind, and the surviving instances keep tracking data.
+  ;; instance and shrinking drops removed ones, with surviving rows
+  ;; still tracking the data model.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
@@ -2306,25 +2285,27 @@ keys are sorted deterministically so the choice is stable."
          (surface (nth 2 result))
          (rows "alpha\\|beta\\|BETA2\\|gamma\\|delta"))
     (with-current-buffer buffer
-      (should (= (length (a2ui--instance-keys surface '("row"))) 3))
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 3))
       (a2ui-test--apply
        conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"},{\"name\":\"delta\"}]}}")
+      (vui-flush-sync)
       (should (string-match-p "delta" (buffer-string)))
       (let ((grew (a2ui-test--key-for surface "row" "/items/3")))
         (should grew)
-        (should (equal (nth 1 grew) "/items/3"))
-        (should (a2ui--node-region surface grew)))
-      (should (= (length (a2ui--instance-keys surface '("row"))) 4))
+        (should (equal (nth 1 grew) "/items/3")))
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 4))
       (should (= (how-many rows (point-min) (point-max)) 4))
       (a2ui-test--apply
        conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"alpha\"},{\"name\":\"beta\"}]}}")
-      (should (= (length (a2ui--instance-keys surface '("row"))) 2))
+      (vui-flush-sync)
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 2))
       (should (= (how-many rows (point-min) (point-max)) 2))
       (should-not (string-match-p "gamma" (buffer-string)))
       (should-not (string-match-p "delta" (buffer-string)))
       (should-not (a2ui-test--key-for surface "row" "/items/2"))
       (a2ui-test--apply
        conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"BETA2\"}}")
+      (vui-flush-sync)
       (should (string-match-p "BETA2" (buffer-string)))
       (should (= (how-many rows (point-min) (point-max)) 2)))))
 
@@ -2349,35 +2330,25 @@ keys are sorted deterministically so the choice is stable."
     (should (equal (a2ui-bindings-referencing surface "/items") '("row")))))
 
 (ert-deftest a2ui-template-focus-survives-sibling-patch ()
-  ;; A field inside a template edits its own instance, and the patch a
-  ;; sibling write triggers must repaint that sibling only.  Patching
-  ;; by bare component id repainted every instance, which rebuilt the
-  ;; field being typed in and discarded the edit.
+  ;; A field inside a template edits its own instance, and a sibling
+  ;; data update must leave that row's field and point intact.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"list\"]}},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"},{\"name\":\"gamma\"}]}"))
+         (conn (nth 0 result))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let* ((region (a2ui--node-region
-                      surface (a2ui-test--key-for surface "row" "/items/1")))
-             (start (marker-position (car region)))
-             (end (marker-position (cdr region)))
-             ;; Row 1's field, named by position rather than by the
-             ;; order `widget-field-list' happens to have.
-             (field (seq-find (lambda (widget)
-                                (and (eq (widget-type widget) 'editable-field)
-                                     (<= start
-                                         (marker-position
-                                          (widget-get widget :from))
-                                         end)))
-                              widget-field-list)))
+      (goto-char (point-min))
+      (should (search-forward "Name: " nil t))
+      (should (search-forward "Name: " nil t))
+      (let* ((field (vui-field-at (point)))
+             (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (should (equal (widget-value field) "beta"))
-        (goto-char (widget-field-start field))
+        (should (equal (vui-field-value field-key) "beta"))
+        (goto-char (car (vui-element-bounds field)))
         ;; Typing goes through the field's `:notify', which writes the
-        ;; model.  A relative binding resolved against the root instead
-        ;; of the instance path signalled "Invalid JSON Pointer: name".
+        ;; model at this row's instance path.
         (insert "abc")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
                                       "/items/1/name")
@@ -2386,160 +2357,78 @@ keys are sorted deterministically so the choice is stable."
                                       "/items/0/name")
                        "alpha"))
         ;; A sibling's write must not disturb the field in row 1.
-        (a2ui--write-path "/items/2/name" "GAMMA2" surface)
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/2/name\",\"value\":\"GAMMA2\"}}")
+        (vui-flush-sync)
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
                                       "/items/2/name")
                        "GAMMA2"))
         (should (string-match-p "GAMMA2" (buffer-string)))
         (should (string-match-p "alpha" (buffer-string)))
-        (should (eq field (widget-at (widget-field-start field))))
-        (should (equal (widget-value field) "abcbeta"))
-        (should (<= (marker-position (car region)) (point) end))
-        (should-not (condition-case nil (progn (insert "d") nil) (error t)))
-        (should (equal (widget-value field) "abcdbeta"))))))
+        (should (equal (vui-field-value field-key) "abcbeta"))
+        (let ((at-point (vui-field-at (point))))
+          (should at-point)
+          (should (equal (vui-element-get at-point :vui-key) field-key)))
+        (insert "d")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
+                                      "/items/1/name")
+                       "abcdbeta"))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface)
+                                      "/items/0/name")
+                       "alpha"))))))
 
 (ert-deftest a2ui-template-two-containers-share-template ()
   ;; Two containers using the same child component and the same array
-  ;; path must not collapse onto one key: the container is part of the
-  ;; identity, so all four rendered rows keep their own region and each
-  ;; container's second row follows the model.
+  ;; path must render independently and both follow the model.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"l1\",\"l2\"]}},{\"id\":\"l1\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"l2\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
-                  "{\"items\":[{\"name\":\"a\"},{\"name\":\"b\"}]}"))
+                  "{\"items\":[{\"name\":\"first\"},{\"name\":\"second\"}]}"))
          (conn (nth 0 result))
          (buffer (nth 1 result))
          (surface (nth 2 result))
-         (row-keys nil)
-         (covers (lambda ()
-                   (sort (mapcar
-                          (lambda (key)
-                            (let ((region (gethash key
-                                                   (a2ui--surface-regions
-                                                    surface))))
-                              (with-current-buffer buffer
-                                (string-trim
-                                 (buffer-substring-no-properties
-                                  (marker-position (car region))
-                                  (marker-position (cdr region)))))))
-                          row-keys)
-                         #'string<))))
-    (maphash (lambda (key _region)
-               (when (equal (nth 0 key) "row")
-                 (push key row-keys)))
-             (a2ui--surface-regions surface))
+         (row-keys (a2ui-test--keys-for-id surface "row")))
     (should (= (length row-keys) 4))
     (should (= (length (delete-dups (copy-sequence row-keys))) 4))
-    (should (equal (funcall covers) '("a" "a" "b" "b")))
-    (let ((first-rows
-           (seq-filter (lambda (key)
-                         (equal (nth 1 key) "/items/0"))
-                       row-keys)))
-      (should (= (length first-rows) 2))
-      (let ((before (mapcar (lambda (key)
-                              (cons key (gethash key
-                                                 (a2ui--surface-regions
-                                                  surface))))
-                            first-rows)))
-        (with-current-buffer buffer
-          ;; The two containers must produce different keys for the same path.
-          (should (= (length (delete-dups
-                              (mapcar (lambda (key) (format "%S" (nth 1 key)))
-                                      row-keys)))
-                     2))
-          (should (= (length (delete-dups
-                              (mapcar (lambda (key) (format "%S" (nth 2 key)))
-                                      row-keys)))
-                     2))
-          (a2ui-test--apply
-           conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"B2\"}}")
-          ;; Only `/items/1` rows are repainted, so each container's
-          ;; `/items/0` region keeps the same cons object.
-          (dolist (entry before)
-            (should (eq (gethash (car entry)
-                                 (a2ui--surface-regions surface))
-                        (cdr entry))))
-          (should (equal (funcall covers) '("B2" "B2" "a" "a")))
-          (should (= (a2ui-test--occurrences "B2" (buffer-string)) 2)))))))
+    (should (= (length (delete-dups
+                        (mapcar (lambda (key) (format "%S" (nth 2 key)))
+                                row-keys)))
+               2))
+    (with-current-buffer buffer
+      (should (= (a2ui-test--occurrences "first" (buffer-string)) 2))
+      (should (= (a2ui-test--occurrences "second" (buffer-string)) 2))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items/1/name\",\"value\":\"SECOND2\"}}")
+      (vui-flush-sync)
+      (should (= (a2ui-test--occurrences "SECOND2" (buffer-string)) 2))
+      (should (= (a2ui-test--occurrences "first" (buffer-string)) 2))
+      (should (= (length (a2ui-test--keys-for-id surface "row")) 4)))))
 
-(ert-deftest a2ui-patch-clears-stale-template-record ()
-  ;; Replacing a template container with a static Column must forget
-  ;; the container's template record, or a later array update patches a
-  ;; component that no longer renders the template.
+(ert-deftest a2ui-render-replacing-template-container ()
+  ;; Replacing a template container with a static Column removes its
+  ;; rendered rows, and a later array update must not resurrect them.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"sib\",\"list\"]}},{\"id\":\"sib\",\"component\":\"Text\",\"text\":\"keep\"},{\"id\":\"list\",\"component\":\"List\",\"children\":{\"componentId\":\"row\",\"path\":\"/items\"}},{\"id\":\"row\",\"component\":\"Text\",\"text\":{\"path\":\"name\"}}]"
                   "{\"items\":[{\"name\":\"alpha\"},{\"name\":\"beta\"}]}"))
          (conn (nth 0 result))
          (buffer (nth 1 result))
-         (surface (nth 2 result))
-         (list-key (a2ui-test--key-for surface "list" nil)))
-    (should list-key)
-    (should (gethash list-key (a2ui--surface-templates surface)))
+         (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let* ((sib-region (a2ui--node-region
-                          surface (a2ui-test--key-for surface "sib" nil)))
-             (start (marker-position (car sib-region))))
-        ;; A static sibling before the list must not be rebuilt by the
-        ;; list's update; the probe is erased only by a full redraw.
-        (let ((inhibit-modification-hooks t)
-              (inhibit-read-only t))
-          (put-text-property start (1+ start) 'a2ui-probe t))
-        (a2ui-test--apply
-         conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"list\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"static\"]}},{\"id\":\"static\",\"component\":\"Text\",\"text\":\"done\"}]}}")
-        (should (string-match-p "done" (buffer-string)))
-        (should (get-text-property start 'a2ui-probe))
-        (should-not (gethash list-key (a2ui--surface-templates surface)))
-        (let ((stale nil))
-          (maphash (lambda (key _path)
-                     (when (equal (nth 0 key) "list")
-                       (setq stale t)))
-                   (a2ui--surface-templates surface))
-          (should-not stale))
-        (a2ui-test--apply
-         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"gamma\"}]}}")
-        (should (= (a2ui-test--occurrences "done" (buffer-string)) 1))
-        (should-not (string-match-p "gamma" (buffer-string)))))))
-
-(ert-deftest a2ui-save-focus-ignores-dead-marker-region ()
-  ;; The region stored under the instance key at point has dead
-  ;; markers.  On aaccde1 `a2ui--save-focus' looked that region up by
-  ;; key and then subtracted `(marker-position (cdr region))' = nil,
-  ;; signalling `wrong-type-argument number-or-marker-p'.  At HEAD the
-  ;; guard drops the dead region and the fallback returns the live
-  ;; enclosing root region.
-  (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"TestText\",\"text\":\"one\"},{\"id\":\"b\",\"component\":\"TestText\",\"text\":\"two\"}]"))
-         (buffer (nth 1 result))
-         (surface (nth 2 result))
-         (dead (generate-new-buffer " *a2ui-dead*"))
-         (dead-start (with-current-buffer dead (copy-marker 1)))
-         (dead-end (with-current-buffer dead (copy-marker 2))))
-    (kill-buffer dead)
-    (should-not (marker-position dead-start))
-    (should-not (marker-position dead-end))
-    (let* ((live (a2ui-test--key-for surface "a" nil))
-           (live-region (and live (gethash live (a2ui--surface-regions surface))))
-           (live-start (and live-region (marker-position (car live-region))))
-           (root (a2ui-test--key-for surface "root" nil)))
-      (should live)
-      (should live-start)
-      (should root)
-      (puthash live (cons dead-start dead-end) (a2ui--surface-regions surface))
-      (puthash (a2ui--instance-key "ghost")
-               (cons dead-start dead-end)
-               (a2ui--surface-regions surface))
-      (with-current-buffer buffer
-        (goto-char live-start)
-        (should (equal (get-text-property (point) 'a2ui-instance) live))
-        (let ((inhibit-read-only t)
-              (mark nil)
-              (err nil))
-          (condition-case e
-              (setq mark (a2ui--save-focus surface))
-            (error (setq err e)))
-          (should-not err)
-          (should mark)
-          (should (equal (car mark) root))
-          (should (integerp (cdr mark))))))))
+      (should (string-match-p "keep" (buffer-string)))
+      (should (string-match-p "alpha" (buffer-string)))
+      (should (string-match-p "beta" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"list\",\"component\":\"Column\",\"children\":{\"explicitList\":[\"static\"]}},{\"id\":\"static\",\"component\":\"Text\",\"text\":\"done\"}]}}")
+      (vui-flush-sync)
+      (should (string-match-p "keep" (buffer-string)))
+      (should (string-match-p "done" (buffer-string)))
+      (should-not (string-match-p "alpha" (buffer-string)))
+      (should-not (string-match-p "beta" (buffer-string)))
+      (should-not (a2ui-test--keys-for-id surface "row"))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/items\",\"value\":[{\"name\":\"gamma\"}]}}")
+      (vui-flush-sync)
+      (should (= (a2ui-test--occurrences "done" (buffer-string)) 1))
+      (should-not (string-match-p "gamma" (buffer-string))))))
 
 ;;; Streaming parsers
 
