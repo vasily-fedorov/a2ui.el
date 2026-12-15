@@ -14,6 +14,12 @@
 (require 'a2ui-transport-mcp)
 (require 'a2ui)
 
+(ert-deftest a2ui-vui-dependency-available ()
+  (require 'vui)
+  (should (fboundp 'vui-mount))
+  (should (fboundp 'vui-stream-append))
+  (should (fboundp 'vui-element-by-key)))
+
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
   (a2ui--make-connection
