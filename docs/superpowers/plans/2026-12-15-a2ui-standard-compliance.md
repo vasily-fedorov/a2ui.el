@@ -318,6 +318,8 @@ In `a2ui-a2a-send-text`, build the body once and log it:
 
 Do the same in `a2ui-a2a-send-envelope` around its `a2ui-json-serialize` call, logging `sent` with the same string written to the file.
 
+Update the existing test `a2ui-a2a-activity-snapshot-ignores-foreign-types`: it asserts `(should-not (a2ui--connection-log conn))`, which is no longer true once every received frame is logged. Replace that assertion with one that checks the log carries no diagnostic for a foreign activity: the only entry is the `received` frame (no `error` or `warning` kind). Update its docstring to say "logs no diagnostic".
+
 - [ ] **Step 4: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
@@ -491,7 +493,7 @@ Add to `test/a2ui-test.el`:
                      "[{\"op\":\"add\",\"path\":\"/items/-\",\"value\":{\"name\":\"z\"}},{\"op\":\"copy\",\"from\":\"/a/b\",\"path\":\"/copied\"},{\"op\":\"move\",\"from\":\"/items/0\",\"path\":\"/items/1\"}]"))))
       (should (= (length (a2ui--jget patched "items")) 3))
       (should (equal (a2ui--jget patched "copied") 1))
-      (should (equal (a2ui--jget (aref (a2ui--jget patched "items") 2) "name") "x")))
+      (should (equal (a2ui--jget (aref (a2ui--jget patched "items") 1) "name") "x")))
     (should-error (a2ui--json-patch-apply
                    doc
                    (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a/b\",\"value\":5}]")))))
@@ -1507,27 +1509,31 @@ After the standard schema defconst, add:
      (t t))))
 
 (defun a2ui--node-validation-errors (surface node)
-  "Return the validation messages for NODE on SURFACE."
+  "Return the validation messages for NODE on SURFACE.
+v0.8 schemas describe wire wrapper objects that the IR unwraps
+(`literalString' -> a literal), so for v0.8 only `required' is
+checked; v0.9 and v1.0 also check literal types."
   (let* ((schema (a2ui--component-schema surface (a2ui--node-type node)))
          (props (a2ui--node-props node))
          (errors nil))
     (dolist (name (plist-get schema :required))
       (unless (assoc name props)
         (push (format "missing required property %s" name) errors)))
-    (dolist (cell (plist-get schema :types))
-      (let* ((name (car cell))
-             (expected (cdr cell))
-             (form (cdr (assoc name props))))
-        (when form
-          (let ((literal (a2ui--literal-value form)))
-            (unless (eq literal 'dynamic)
-              (unless (a2ui--json-type-matches-p literal expected)
-                (push (format "property %s has type %s, expected %s"
-                              name (or (a2ui--json-type literal) "unknown")
-                              (if (listp expected)
-                                  (string-join expected " or ")
-                                expected))
-                      errors)))))))
+    (unless (equal (a2ui--surface-version surface) "v0.8")
+      (dolist (cell (plist-get schema :types))
+        (let* ((name (car cell))
+               (expected (cdr cell))
+               (form (cdr (assoc name props))))
+          (when form
+            (let ((literal (a2ui--literal-value form)))
+              (unless (eq literal 'dynamic)
+                (unless (a2ui--json-type-matches-p literal expected)
+                  (push (format "property %s has type %s, expected %s"
+                                name (or (a2ui--json-type literal) "unknown")
+                                (if (listp expected)
+                                    (string-join expected " or ")
+                                  expected))
+                        errors))))))))
     (nreverse errors)))
 
 (defun a2ui--report-validation-errors (connection surface ids)
@@ -1587,7 +1593,7 @@ Expected: 4 tests pass.
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 261 tests, 261 results as expected, 0 unexpected`.
 
-If an existing test fails because its fixture omits a required prop or has a wrong literal type, add the missing prop to that fixture (do not weaken validation and do not change unrelated assertions).
+If an existing test fails because its fixture omits a required prop or has a wrong literal type, add the missing prop to that fixture (do not weaken validation and do not change unrelated assertions). Known fixtures that need a schema-required prop under the default v0.9 surface version while keeping the old prop the widget reads: `Slider` fixtures carry `maxValue` and need `"max"` added too (the widget still reads `maxValue`); the `ChoicePicker` options-only fixture needs `"value": []`; the empty-TextField typing fixture needs `"label": ""`.
 
 - [ ] **Step 7: Commit**
 
