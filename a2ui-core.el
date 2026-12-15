@@ -1226,6 +1226,9 @@ surface being rendered."
     ("v1.0" . "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
   "Standard catalog id per protocol version.")
 
+(defvar a2ui--registry (make-hash-table :test #'equal)
+  "Component renderers keyed by (CATALOG . NAME).")
+
 (defconst a2ui--standard-component-schemas
   '(("v0.8"
     ("Text" . (:required ("text") :types (("text" . "object") ("usageHint" . "string"))))
@@ -1401,9 +1404,6 @@ checked; v0.9 and v1.0 also check literal types."
                             (format "Component %s: %s" id
                                     (string-join errors "; "))
                             'validation)))))
-
-(defvar a2ui--registry (make-hash-table :test #'equal)
-  "Component renderers keyed by (CATALOG . NAME).")
 
 (cl-defun a2ui-register-component (name render-fn &key catalog (override t) schema)
   "Register RENDER-FN as the renderer for component NAME.
