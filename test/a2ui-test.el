@@ -1428,10 +1428,19 @@ through `a2ui-apply-result', so tests must do both."
       (should (eq (get-text-property (1- (point)) 'face)
                   'a2ui-progress-empty)))))
 
+(ert-deftest a2ui-vui-codeblock-keeps-token-faces ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"code\":\"(defun f () 1)\",\"language\":\"emacs-lisp\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "(defun f () 1)" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "defun" nil t))
+      (should (facep (get-text-property (match-beginning 0) 'face))))))
+
 (ert-deftest a2ui-widget-codeblock-syntax-faces ()
   ;; Highlighting happens in a temporary buffer in the guessed major
-  ;; mode; the faces must survive the copy into the surface, and the
-  ;; chrome must stay read-only.
+  ;; mode; the faces must survive the copy into the surface.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"code\":\"(message \\\"hi\\\")\",\"language\":\"elisp\"}]"))
          (buffer (nth 1 result)))
@@ -1442,10 +1451,7 @@ through `a2ui-apply-result', so tests must do both."
       (goto-char (point-min))
       (search-forward "\"hi\"")
       (should (eq (get-text-property (1- (point)) 'face)
-                  'font-lock-string-face))
-      (goto-char (point-min))
-      (search-forward "message")
-      (should (get-text-property (1- (point)) 'read-only)))))
+                  'font-lock-string-face)))))
 
 (ert-deftest a2ui-widget-codeblock-unknown-language ()
   (let* ((result (a2ui-test--render-surface

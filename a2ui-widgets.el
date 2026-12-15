@@ -264,8 +264,9 @@ leaves the buffer unhighlighted rather than breaking the render."
 (defun a2ui--highlight-code (code language)
   "Return CODE highlighted in the major mode guessed from LANGUAGE.
 Font-lock runs in a temporary buffer, so the faces are carried back
-as text properties.  A mode that is not loaded or cannot be
-activated is skipped instead of signalled."
+as text properties.  Runs without a font-lock face default to
+`a2ui-code'.  A mode that is not loaded or cannot be activated is
+skipped instead of signalled."
   (let ((mode (a2ui--guess-mode language)))
     (with-temp-buffer
       (insert code)
@@ -274,6 +275,13 @@ activated is skipped instead of signalled."
         (condition-case nil
             (font-lock-ensure)
           (error nil)))
+      (let ((position (point-min)))
+        (while (< position (point-max))
+          (let ((next (next-single-property-change position 'face
+                                                   nil (point-max))))
+            (unless (get-text-property position 'face)
+              (put-text-property position next 'face 'a2ui-code))
+            (setq position next))))
       (buffer-substring (point-min) (point-max)))))
 
 (defun a2ui--insert-code-line (line)
@@ -291,24 +299,20 @@ Runs without a font-lock face default to `a2ui-code'."
 (a2ui-register-component
  "CodeBlock"
  (lambda (node context surface)
-   (let* ((code (or (a2ui--string node "code" context surface)
-                    (a2ui--string node "text" context surface)
+   (let* ((code (or (a2ui-node-string node "code" context surface)
+                    (a2ui-node-string node "text" context surface)
                     ""))
           (code (replace-regexp-in-string "\n+\\'" "" code))
-          (language (a2ui--string node "language" context surface))
+          (language (a2ui-node-string node "language" context surface))
           (lines (split-string (a2ui--highlight-code code language) "\n"))
           (pad (make-string a2ui-indent-step ?\s)))
-     ;; The first line starts where the container already indented to;
-     ;; every continuation is re-indented by `a2ui--newline-indent', so
-     ;; both get the same extra step and the block lines up.
-     (unless (string-empty-p code)
-       (dotimes (index (length lines))
-         (let ((line (nth index lines)))
-           (unless (= index 0)
-             (a2ui--newline-indent))
-           (unless (string-empty-p line)
-             (a2ui--insert-chrome pad)
-             (a2ui--insert-code-line line)))))))
+     (when (not (string-empty-p code))
+       (vui-vstack
+        (mapcar (lambda (line)
+                  (if (string-empty-p line)
+                      (vui-text pad)
+                    (vui-text (concat pad line))))
+                lines)))))
  :catalog a2ui-catalog-extensions)
 
 ;;;; Interactive
