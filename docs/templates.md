@@ -268,9 +268,9 @@ the current tree.
 2. P3 reports `BETA2=yes` and keeps the sibling values.
 3. P4 reports the public id `("row")` and the instance
    `(("row" "/items/1" ("list" nil ("root" nil nil))))`.
-4. The suite reports `Ran 278 tests, 278 results as expected, 0
+4. The suite reports `Ran 288 tests, 288 results as expected, 0
    unexpected`, and `grep -c '^(ert-deftest' test/a2ui-test.el` is
-   `278`.
+   `288`.
 5. The compile gate is clean, with zero warnings.
 6. Nine ERT tests defend the invariant:
    - `a2ui-template-renders-per-item`

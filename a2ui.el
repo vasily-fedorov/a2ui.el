@@ -132,14 +132,15 @@ instead of leaving an empty buffer."
     (a2ui--buffer-create connection)
     ;; An unusable file must not leave the empty buffer behind for the
     ;; user to mistake for a stream that carried no messages.
-    (condition-case err
-        (with-temp-buffer
-          (insert-file-contents file)
-          (a2ui--feed-file-content connection (buffer-string) simulate file))
-      (error
-       (when (buffer-live-p (a2ui--connection-buffer connection))
-         (kill-buffer (a2ui--connection-buffer connection)))
-       (signal (car err) (cdr err))))
+    (let ((a2ui--render-synchronously t))
+      (condition-case err
+          (with-temp-buffer
+            (insert-file-contents file)
+            (a2ui--feed-file-content connection (buffer-string) simulate file))
+        (error
+         (when (buffer-live-p (a2ui--connection-buffer connection))
+           (kill-buffer (a2ui--connection-buffer connection)))
+         (signal (car err) (cdr err)))))
     (unless noninteractive
       (pop-to-buffer (a2ui--connection-buffer connection)))
     connection))
@@ -268,12 +269,17 @@ an A2A stream is stopped here too, not only an MCP server."
 Inspection commands run from the finished buffer, where
 `a2ui--current-surface' is no longer bound, so the surface is found
 through the VUI key at point.  An A2UI key is
-\(a2ui SURFACE-ID GENERATION INSTANCE-KEY); an interactive widget
-appends its slot to that key.  Point on unkeyed text falls back to the
-first surface of the connection."
+\(a2ui SURFACE-ID GENERATION INSTANCE-KEY); a surface key is
+\(a2ui SURFACE-ID GENERATION), and the legacy
+\(a2ui-surface SURFACE-ID GENERATION) shape is also accepted.  An
+interactive widget appends its slot to the node key.  Point on unkeyed
+text falls back to the first surface of the connection."
   (let* ((connection (a2ui--connection-required))
          (key (vui-key-at (point)))
-         (id (and (consp key) (eq (car key) 'a2ui) (nth 1 key)))
+         (id (and (consp key)
+                  (pcase (car key)
+                    ('a2ui (nth 1 key))
+                    ('a2ui-surface (nth 1 key)))))
          (order (a2ui--connection-surface-order connection))
          (surface (or (and id (a2ui--surface-get connection id))
                       (a2ui--surface-get connection (car order)))))

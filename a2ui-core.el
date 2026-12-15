@@ -704,6 +704,7 @@ returns nil for static children."
   (data nil)
   (templates (make-hash-table :test #'equal))
   (rendered (make-hash-table :test #'equal))
+  (render-errors (make-hash-table :test #'equal))
   (validation-errors (make-hash-table :test #'equal))
   (pending nil)
   (generation 0)
@@ -838,6 +839,19 @@ Return the new revision."
              (a2ui--surface-components surface))
     sample))
 
+(defun a2ui--forget-render-errors (surface ids)
+  "Forget render errors of SURFACE for changed component IDS."
+  (let ((table (a2ui--surface-render-errors surface))
+        (keys nil))
+    (when (hash-table-p table)
+      (maphash (lambda (key _value)
+                 (when (or (member key ids)
+                           (and (consp key) (member (car key) ids)))
+                   (push key keys)))
+               table)
+      (dolist (key keys)
+        (remhash key table)))))
+
 (defun a2ui--surface-set-components (surface components version)
   "Merge COMPONENTS of VERSION into SURFACE.
 Return the ids whose type or properties changed."
@@ -857,6 +871,7 @@ Return the ids whose type or properties changed."
             (push id changed)))))
     (let ((result (nreverse changed)))
       (when result
+        (a2ui--forget-render-errors surface result)
         (a2ui--surface-touch surface))
       result)))
 
@@ -939,8 +954,9 @@ component state is not reused."
 (defun a2ui-handle-message (connection message &optional transport-version)
   "Apply MESSAGE received by CONNECTION.
 TRANSPORT-VERSION is the version negotiated with the server.  Return
-a plist with :surface, :dirty the component ids to patch, :redraw
-the surface id to redraw, :data-changed and :removed."
+a plist with :surface, :dirty the changed component ids (they are not
+patched directly), :redraw the surface id to redraw, :data-changed
+and :removed."
   (let ((version (or (a2ui-detect-version message transport-version)
                      (a2ui--connection-version connection)))
         (envelope nil))
@@ -1226,7 +1242,10 @@ surface being rendered."
 
 (defun a2ui-write-value (path value &optional surface)
   "Set VALUE at PATH on SURFACE and request a redraw when it changed.
-Return non-nil when the data model changed."
+Return non-nil when the data model changed.  SURFACE defaults to the
+surface being rendered.  The redraw hook is called with SURFACE as an
+informational argument; the VUI renderer redraws the connection buffer
+\(the current buffer in normal UI use)."
   (let ((surface (or surface (a2ui--surface-current))))
     (when (a2ui-set-data-value path value surface)
       (a2ui--surface-touch surface)
@@ -1429,11 +1448,12 @@ checked; v0.9 and v1.0 also check literal types."
 
 (cl-defun a2ui-register-component (name render-fn &key catalog (override t) schema)
   "Register RENDER-FN as the renderer for component NAME.
-RENDER-FN is called as (RENDER-FN COMP-DEF CONTEXT-PATH SURFACE-STATE)
-and renders into the current buffer.  CATALOG defaults to
-\"standard\".  With OVERRIDE nil an already registered component is
-not replaced and an error is signalled.  SCHEMA is an optional JSON
-schema used to advertise the component in inline catalogs."
+RENDER-FN is called as (RENDER-FN COMP-DEF CONTEXT-PATH SURFACE) and
+returns a VUI vnode, a list of vnodes, or nil; it does not insert into
+the current buffer.  CATALOG defaults to \"standard\".  With OVERRIDE
+nil an already registered component is not replaced and an error is
+signalled.  SCHEMA is an optional JSON schema used to advertise the
+component in inline catalogs."
   (let* ((catalog (or catalog a2ui-catalog-standard))
          (key (cons catalog name))
          (existing (gethash key a2ui--registry)))

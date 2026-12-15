@@ -7,7 +7,8 @@
 ;; envelope was applied.
 ;;
 ;; Usage:
-;;   emacs --batch -Q -L . -l test/e2e/a2a-check.el \
+;;   VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+;;   emacs --batch -Q -L . -L "$VUI_DIR" -l test/e2e/a2a-check.el \
 ;;     --eval '(a2ui-e2e-check "http://localhost:10010" "hello")'
 
 ;;; Code:
@@ -29,7 +30,7 @@ the same object that `advice-add' installed (R40)."
          (deadline (+ (float-time) 60)))
     (advice-add 'a2ui-handle-message :before #'a2ui-e2e--count)
     (unwind-protect
-        (progn
+        (let ((a2ui--render-synchronously t))
           (a2ui-a2a-send-text connection text)
           (while (and (< (float-time) deadline) (< a2ui-e2e--applied 1))
             (accept-process-output nil 0.2))
@@ -39,6 +40,7 @@ the same object that `advice-add' installed (R40)."
                  (buffer-text (and (a2ui--connection-buffer connection)
                                    (with-current-buffer
                                        (a2ui--connection-buffer connection)
+                                     (vui-flush-sync)
                                      (buffer-string)))))
             (princ (format "applied=%d surfaces=%d root=%S buffer-bytes=%d\n"
                            a2ui-e2e--applied count

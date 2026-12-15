@@ -11,10 +11,10 @@
 ;;; Commentary:
 
 ;; The standard A2UI catalog and the `a2ui-extensions' catalog on top
-;; of `widget.el' and text properties.  Display components (Text,
-;; Icon, Image, AudioPlayer, Video) belong to the standard catalog;
-;; Badge, Progress and CodeBlock are extensions registered under
-;; `a2ui-catalog-extensions' and deliberately carry no schema.
+;; of VUI.  Display components (Text, Icon, Image, AudioPlayer, Video)
+;; belong to the standard catalog; Badge, Progress and CodeBlock are
+;; extensions registered under `a2ui-catalog-extensions' and
+;; deliberately carry no schema.
 
 ;;; Code:
 
@@ -31,23 +31,14 @@
   :prefix "a2ui-")
 
 (defun a2ui--value (node key &optional context surface)
-  "Resolve property KEY of NODE in CONTEXT against SURFACE."
-  (a2ui-resolve-value (a2ui--node-prop node key) context
-                      (or surface a2ui--current-surface)))
+  "Resolve property KEY of NODE in CONTEXT against SURFACE.
+This is an internal alias for `a2ui-node-value'."
+  (a2ui-node-value node key context surface))
 
 (defun a2ui--string (node key &optional context surface)
-  "Resolve property KEY of NODE to a string, or nil when it is absent."
-  (let ((value (a2ui--value node key context surface)))
-    (cond ((null value) nil)
-          ((stringp value) value)
-          ((eq value t) "true")
-          ((eq value a2ui--false) "false")
-          ((eq value a2ui--null) "")
-          ((vectorp value)
-            (mapconcat (lambda (each) (format "%s" each))
-                      (append value nil) ", "))
-          ((listp value) (a2ui-json-serialize value))
-          (t (format "%s" value)))))
+  "Resolve property KEY of NODE to a string, or nil when it is absent.
+This is an internal alias for `a2ui-node-string'."
+  (a2ui-node-string node key context surface))
 
 (defun a2ui--text (node key &optional context surface)
   "Return property KEY of NODE unless it resolves to an empty string.
@@ -80,23 +71,29 @@ of falling through to the next candidate or a placeholder."
    (apply #'vui-hstack :spacing 2
           (a2ui-render-children node "children" context))))
 
+(defun a2ui--content-width ()
+  "Return the usable content width after container indentation."
+  (max 0 (- (window-body-width) (* 2 a2ui-indent-step))))
+
 (a2ui-register-component
  "Card"
  (lambda (node context surface)
-   (let* ((width (max 20 (- (window-body-width) 4)))
+   (let* ((width (max 20 (- (a2ui--content-width) 4)))
           (child (a2ui-node-string node "child" context surface))
           (inner (if child (a2ui-render-child child context) nil)))
      (vui-vstack
       (vui-text (concat "╭" (make-string width ?─) "╮")
                 :face 'a2ui-card-border)
-      (vui-vstack :indent a2ui-indent-step inner)
+      (vui-hstack :spacing 0
+       (vui-text "│ " :face 'a2ui-card-border)
+       (vui-vstack :indent a2ui-indent-step inner))
       (vui-text (concat "╰" (make-string width ?─) "╯")
                 :face 'a2ui-card-border)))))
 
 (a2ui-register-component
  "Divider"
  (lambda (_node _context _surface)
-   (vui-text (make-string (max 10 (window-body-width)) ?─)
+   (vui-text (make-string (max 10 (a2ui--content-width)) ?─)
              :face 'a2ui-muted)))
 
 (a2ui-register-component

@@ -541,6 +541,34 @@
     (should-not (a2ui-write-value "/name" "Ada" surface))
     (should (= (a2ui--surface-revision surface) 1))))
 
+(ert-deftest a2ui-write-value-synchronous-and-deferred ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":{\"path\":\"/name\"}}]"
+                  "{\"name\":\"old\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let* ((asked nil)
+             (calls 0)
+             (a2ui--request-redraw-function
+              (lambda (s)
+                (setq calls (1+ calls) asked s)
+                (a2ui--request-redraw s))))
+        (let ((a2ui--render-synchronously nil))
+          (should (a2ui-write-value "/name" "new" surface))
+          (should (= calls 1))
+          (should (eq asked surface))
+          (should (string-match-p "old" (buffer-string)))
+          (should-not (string-match-p "new" (buffer-string)))
+          (vui-flush-sync)
+          (should (string-match-p "new" (buffer-string))))
+        (let ((a2ui--render-synchronously t))
+          (should (a2ui-write-value "/name" "sync" surface))
+          (should (string-match-p "sync" (buffer-string)))
+          (let ((before calls))
+            (should-not (a2ui-write-value "/name" "sync" surface))
+            (should (= calls before))))))))
+
 
 ;;; Component registry
 
@@ -683,12 +711,13 @@
 
 (defun a2ui-test--rendered (messages)
   "Return a buffer with a connection that applied MESSAGES."
-  (let* ((conn (a2ui-test--conn))
-         (buffer (a2ui--buffer-create conn)))
-    (dolist (message messages)
-      (a2ui-apply-result conn (a2ui-handle-message conn (a2ui-json-parse message))))
-    (a2ui--flush conn)
-    buffer))
+  (let ((a2ui--render-synchronously t))
+    (let* ((conn (a2ui-test--conn))
+           (buffer (a2ui--buffer-create conn)))
+      (dolist (message messages)
+        (a2ui-apply-result conn (a2ui-handle-message conn (a2ui-json-parse message))))
+      (a2ui--flush conn)
+      buffer)))
 
 (ert-deftest a2ui-render-registered-component ()
   (unwind-protect
@@ -711,12 +740,76 @@
                            "root")))))
     (a2ui-unregister-component "Probe")))
 
+(defun a2ui-test--error-count (connection code)
+  "Return the number of logged errors CODE on CONNECTION."
+  (seq-count (lambda (entry)
+               (and (eq (nth 1 entry) 'error)
+                    (equal (nth 2 entry) code)))
+             (a2ui--connection-log connection)))
+
 (ert-deftest a2ui-render-unknown-component-marker ()
   (let ((buffer (a2ui-test--rendered
                  '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                    "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"NoSuchWidget\"}]}}"))))
     (with-current-buffer buffer
       (should (string-match-p "unknown: NoSuchWidget (root)" (buffer-string))))))
+
+(ert-deftest a2ui-render-unknown-component-reports-error-once ()
+  (let ((buffer (a2ui-test--rendered
+                 '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                   "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"NoSuchWidget\"}]}}")))
+        (conn nil))
+    (with-current-buffer buffer
+      (setq conn a2ui--current-connection)
+      (should (= (a2ui-test--error-count conn "UNKNOWN_COMPONENT") 1))
+      (should (string-match-p "⚠ errors" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/x\",\"value\":1}}")
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/y\",\"value\":2}}")
+      (vui-flush-sync)
+      (should (= (a2ui-test--error-count conn "UNKNOWN_COMPONENT") 1))
+      (should (string-match-p "unknown: NoSuchWidget (root)" (buffer-string))))))
+
+(ert-deftest a2ui-render-throwing-plugin-reports-error-once ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "ThrowingProbe" (lambda (&rest _) (error "boom")))
+        (let ((buffer (a2ui-test--rendered
+                       '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                         "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"ThrowingProbe\"}]}}")))
+              (conn nil))
+          (with-current-buffer buffer
+            (setq conn a2ui--current-connection)
+            (should (= (a2ui-test--error-count conn "RENDER_ERROR") 1))
+            (should (string-match-p "⟪error: ThrowingProbe⟫" (buffer-string)))
+            (should (string-match-p "⚠ errors" (buffer-string)))
+            (a2ui-test--apply
+             conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/x\",\"value\":1}}")
+            (a2ui-test--apply
+             conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/y\",\"value\":2}}")
+            (vui-flush-sync)
+            (should (= (a2ui-test--error-count conn "RENDER_ERROR") 1)))))
+    (a2ui-unregister-component "ThrowingProbe")))
+
+(ert-deftest a2ui-render-new-error-after-healthy-reports-again ()
+  (let ((buffer (a2ui-test--rendered
+                 '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
+                   "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"NoSuchWidget\"}]}}")))
+        (conn nil))
+    (with-current-buffer buffer
+      (setq conn a2ui--current-connection)
+      (should (= (a2ui-test--error-count conn "UNKNOWN_COMPONENT") 1))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"healthy\"}]}}")
+      (should (string-match-p "healthy" (buffer-string)))
+      (a2ui-test--apply
+       conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"NoSuchWidget\"}]}}")
+      (should (= (a2ui-test--error-count conn "UNKNOWN_COMPONENT") 2))
+      (a2ui-test--apply
+       conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/x\",\"value\":1}}")
+      (should (= (a2ui-test--error-count conn "UNKNOWN_COMPONENT") 2)))))
 
 (ert-deftest a2ui-no-edit-guard ()
   (let* ((result (a2ui-test--render-surface
@@ -750,20 +843,21 @@
                                       node "label" _context _surface)))))
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
-          (dolist (message
-                   '("{\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"c\"}}"
-                     "{\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}"
-                     "{\"createSurface\":{\"surfaceId\":\"s2\",\"catalogId\":\"c\"}}"
-                     "{\"updateComponents\":{\"surfaceId\":\"s2\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"TWO\"}]}}"))
-            (a2ui-apply-result
-             conn (a2ui-handle-message conn (a2ui-json-parse message))))
-          (a2ui--flush conn)
-          (with-current-buffer buffer
-            (should (string-match-p "probe:ONE" (buffer-string)))
-            (should (string-match-p "probe:TWO" (buffer-string)))
-            (a2ui--redraw-surface (a2ui--surface-get conn "s1"))
-            (should (string-match-p "probe:ONE" (buffer-string)))
-            (should (string-match-p "probe:TWO" (buffer-string))))))
+          (let ((a2ui--render-synchronously t))
+            (dolist (message
+                     '("{\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"c\"}}"
+                       "{\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"ONE\"}]}}"
+                       "{\"createSurface\":{\"surfaceId\":\"s2\",\"catalogId\":\"c\"}}"
+                       "{\"updateComponents\":{\"surfaceId\":\"s2\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"TWO\"}]}}"))
+              (a2ui-apply-result
+               conn (a2ui-handle-message conn (a2ui-json-parse message))))
+            (a2ui--flush conn)
+            (with-current-buffer buffer
+              (should (string-match-p "probe:ONE" (buffer-string)))
+              (should (string-match-p "probe:TWO" (buffer-string)))
+              (a2ui--redraw-surface (a2ui--surface-get conn "s1"))
+              (should (string-match-p "probe:ONE" (buffer-string)))
+              (should (string-match-p "probe:TWO" (buffer-string)))))))
     (a2ui-unregister-component "Probe")))
 
 (ert-deftest a2ui-render-container-renders-child-nodes ()
@@ -833,10 +927,12 @@
 (defun a2ui-test--apply (connection message)
   "Apply and render MESSAGE on CONNECTION.
 `a2ui-handle-message' only computes a result; the renderer applies it
-through `a2ui-apply-result', so tests must do both."
-  (a2ui-apply-result connection
-                     (a2ui-handle-message
-                      connection (a2ui-json-parse message))))
+through `a2ui-apply-result', so tests must do both.  The synchronous
+binding is local to this call, so tests do not leak render state."
+  (let ((a2ui--render-synchronously t))
+    (a2ui-apply-result connection
+                       (a2ui-handle-message
+                        connection (a2ui-json-parse message)))))
 
 (defun a2ui-test--register-probes ()
   "Register leaf and container probes returning vnodes."
@@ -890,7 +986,6 @@ through `a2ui-apply-result', so tests must do both."
         (a2ui-test--register-probes)
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
-          (setq a2ui--render-synchronously t)
           (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
           (a2ui-test--apply
@@ -912,7 +1007,6 @@ through `a2ui-apply-result', so tests must do both."
         (a2ui-test--register-probes)
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
-          (setq a2ui--render-synchronously t)
           (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
           (a2ui-test--apply
@@ -948,7 +1042,6 @@ through `a2ui-apply-result', so tests must do both."
         (a2ui-test--register-probes)
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
-          (setq a2ui--render-synchronously t)
           (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
           (a2ui-test--apply
@@ -1004,19 +1097,19 @@ through `a2ui-apply-result', so tests must do both."
 
 (defun a2ui-test--render-surface (components-json &optional data-json)
   "Render a surface with COMPONENTS-JSON and optional DATA-JSON."
-  (let* ((conn (a2ui-test--conn))
-         (buffer (a2ui--buffer-create conn)))
-    (setq a2ui--render-synchronously t)
-    (a2ui-test--apply conn
-                      "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
-    (when data-json
+  (let ((a2ui--render-synchronously t))
+    (let* ((conn (a2ui-test--conn))
+           (buffer (a2ui--buffer-create conn)))
       (a2ui-test--apply conn
-                        (format "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/\",\"value\":%s}}"
-                                data-json)))
-    (a2ui-test--apply conn
-                      (format "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
-                              components-json))
-    (list conn buffer (a2ui--surface-get conn "s"))))
+                        "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}")
+      (when data-json
+        (a2ui-test--apply conn
+                          (format "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/\",\"value\":%s}}"
+                                  data-json)))
+      (a2ui-test--apply conn
+                        (format "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
+                                components-json))
+      (list conn buffer (a2ui--surface-get conn "s")))))
 
 (ert-deftest a2ui-vui-root-and-mode ()
   (let* ((result (a2ui-test--render-surface
@@ -1080,6 +1173,56 @@ through `a2ui-apply-result', so tests must do both."
             (should (string-match-p "B" (buffer-string))))))
     (a2ui-unregister-component "VnodeBox")))
 
+(ert-deftest a2ui-plugin-renderer-returns-vnode-list ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "ListNode" (lambda (_node _context _surface)
+                      (list (vui-text "first-node")
+                            (vui-text "second-node"))))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"ListNode\"}]"))
+               (buffer (nth 1 result)))
+          (with-current-buffer buffer
+            (should (string-match-p "first-node" (buffer-string)))
+            (should (string-match-p "second-node" (buffer-string)))
+            (should-not (string-match-p "⟪error" (buffer-string))))))
+    (a2ui-unregister-component "ListNode")))
+
+(ert-deftest a2ui-plugin-renderer-returns-nil ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "NilNode" (lambda (_node _context _surface) nil))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"NilNode\"}]"))
+               (buffer (nth 1 result)))
+          (with-current-buffer buffer
+            (should (string-match-p "── \\[s\\] ──" (buffer-string)))
+            (should-not (string-match-p "⟪error" (buffer-string)))
+            (should-not (string-match-p "unknown:" (buffer-string))))))
+    (a2ui-unregister-component "NilNode")))
+
+(ert-deftest a2ui-plugin-renderer-receives-context-and-surface ()
+  (unwind-protect
+      (let (calls)
+        (a2ui-register-component
+         "ArgumentSpy"
+         (lambda (node context surface)
+           (push (list (a2ui--node-id node) context surface) calls)
+           (vui-text (format "ctx:%s" (or context "none")))))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"List\",\"children\":{\"componentId\":\"spy\",\"path\":\"/items\"}},{\"id\":\"spy\",\"component\":\"ArgumentSpy\"}]"
+                        "{\"items\":[\"A\",\"B\"]}"))
+               (surface (nth 2 result))
+               (contexts (mapcar #'cadr calls)))
+          (should (member "/items/0" contexts))
+          (should (member "/items/1" contexts))
+          (should (seq-every-p (lambda (call)
+                                 (eq (nth 2 call) surface))
+                               calls))))
+    (a2ui-unregister-component "ArgumentSpy")))
+
 (ert-deftest a2ui-vui-renders-updated-surface-text ()
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"one\"}]"))
@@ -1111,6 +1254,8 @@ through `a2ui-apply-result', so tests must do both."
     (with-current-buffer buffer
       (should (string-match-p "╭" (buffer-string)))
       (should (string-match-p "╰" (buffer-string)))
+      (should (string-match-p "│.*inside\\|│[^\n]*\n[^\n]*inside"
+                              (buffer-string)))
       (should (string-match-p "inside" (buffer-string)))
       ;; The Card's own border already matches a run of `─', so this
       ;; alone would not prove the Divider rendered.
@@ -1193,7 +1338,6 @@ through `a2ui-apply-result', so tests must do both."
                          "[{\"id\":\"root\",\"component\":\"Tabs\",\"tabs\":[{\"title\":\"One\",\"child\":\"t1\"},{\"title\":\"Two\",\"child\":\"t2\"}]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"tab one body\"},{\"id\":\"t2\",\"component\":\"Text\",\"text\":\"tab two body\"}]")))
          (conn (a2ui-test--conn))
          (tabs08 (a2ui--buffer-create conn)))
-    (setq a2ui--render-synchronously t)
     (a2ui-test--apply
      conn "{\"version\":\"v0.8\",\"beginRendering\":{\"surfaceId\":\"s\",\"root\":\"root\"}}")
     (a2ui-test--apply
@@ -1710,6 +1854,23 @@ through `a2ui-apply-result', so tests must do both."
                              nil)
                      '("r" "b"))))))
 
+(ert-deftest a2ui-vui-choice-picker-rejects-over-maximum ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"MultipleChoice\",\"selections\":{\"path\":\"/picked\"},\"maxAllowedSelections\":2,\"options\":[{\"label\":\"Red\",\"value\":\"r\"},{\"label\":\"Blue\",\"value\":\"b\"},{\"label\":\"Green\",\"value\":\"g\"}]}]"
+                  "{\"picked\":[\"r\",\"b\"]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "[ ] Green" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (equal (append (a2ui--ptr-get (a2ui--surface-data surface)
+                                             "/picked")
+                             nil)
+                     '("r" "b")))
+      (vui-flush-sync)
+      (should (string-match-p "\\[ \\] Green" (buffer-string))))))
+
 (ert-deftest a2ui-vui-slider-increments-and-clamps ()
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"step\":2,\"minValue\":0,\"maxValue\":5,\"max\":5}]"
@@ -1805,6 +1966,37 @@ through `a2ui-apply-result', so tests must do both."
       (goto-char (point-min))
       (should (search-forward "When: " nil t))
       (should (vui-field-at (point))))))
+
+(ert-deftest a2ui-vui-datetime-input-keeps-draft-over-unrelated-update ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"dt\",\"txt\"]},{\"id\":\"dt\",\"component\":\"DateTimeInput\",\"value\":{\"path\":\"/when\"},\"enableTime\":false},{\"id\":\"txt\",\"component\":\"Text\",\"text\":{\"path\":\"/other\"}}]"
+                  "{\"when\":\"2026-01-02\",\"other\":\"one\"}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "2026-01-02" nil t))
+      (let* ((field (vui-field-at (match-beginning 0)))
+             (field-key (and field (vui-element-get field :vui-key))))
+        (should field)
+        (goto-char (car (vui-element-bounds field)))
+        (delete-region (car (vui-element-bounds field))
+                       (a2ui-test--field-value-end field))
+        (insert "2026-13")
+        (should (equal (vui-field-value field-key) "2026-13"))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-01-02"))
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/other\",\"value\":\"two\"}}")
+        (vui-flush-sync)
+        (should (equal (vui-field-value field-key) "2026-13"))
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-01-02"))
+        (a2ui-test--apply
+         conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/when\",\"value\":\"2026-03-04\"}}")
+        (vui-flush-sync)
+        (should (equal (vui-field-value field-key) "2026-03-04"))))))
 
 (ert-deftest a2ui-widget-datetime-input-validates-format ()
   ;; The field only writes a value that matches the enabled format, so
@@ -1916,7 +2108,6 @@ The inline `dataModel' of `createSurface' is the only path that can
 put JSON null into the model: `updateDataModel' deletes the key."
   (let* ((conn (a2ui-test--conn))
          (buffer (a2ui--buffer-create conn)))
-    (setq a2ui--render-synchronously t)
     (a2ui-test--apply
      conn (format "{\"version\":\"v1.0\",\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"dataModel\":%s}}"
                   data-model-json))
@@ -2112,8 +2303,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (json-buffer nil))
     (unwind-protect
         (with-current-buffer buffer
-          (setq a2ui--render-synchronously t)
-          (a2ui-test--apply
+                (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s2\",\"catalogId\":\"c\"}}")
           (a2ui-test--apply
            conn "{\"updateDataModel\":{\"surfaceId\":\"s2\",\"path\":\"/from\",\"value\":\"second surface\"}}")
@@ -2131,6 +2321,12 @@ put JSON null into the model: `updateDataModel' deletes the key."
                 (should (eq (car key) 'a2ui))
                 (should (equal (nth 1 key) "s")))
               (should (eq (a2ui--surface-at-point) surface)))
+            (goto-char (point-min))
+            (should (search-forward "── [s2] ──" nil t))
+            (let ((key (vui-key-at (match-beginning 0))))
+              (should (eq (car key) 'a2ui))
+              (should (equal (nth 1 key) "s2")))
+            (should (eq (a2ui--surface-at-point) surface2))
             (goto-char (point-min))
             (should (search-forward "second surface" nil t))
             (let ((key (vui-key-at (match-beginning 0))))
@@ -3694,6 +3890,26 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                    (buffer-string))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest a2ui-render-refresh-preserves-agent-text ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"surface body\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (a2ui--insert-agent-text conn "Agent reply.")
+          (vui-flush-sync)
+          (should (string-match-p "Agent reply\\." (buffer-string)))
+          (a2ui-render-connection conn)
+          (vui-flush-sync)
+          (should (string-match-p "Agent reply\\." (buffer-string)))
+          (should (string-match-p "surface body" (buffer-string)))
+          (a2ui-refresh)
+          (vui-flush-sync)
+          (should (string-match-p "Agent reply\\." (buffer-string)))
+          (should (string-match-p "surface body" (buffer-string))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (ert-deftest a2ui-vui-stream-chunk-replaces-last-item ()
   (let* ((pair (a2ui-test--prose-buffer))
          (conn (car pair))
@@ -4258,7 +4474,6 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
 (ert-deftest a2ui-validation-reports-missing-required-prop ()
   (let* ((conn (a2ui-test--conn))
          (buffer (a2ui--buffer-create conn)))
-    (setq a2ui--render-synchronously t)
     (a2ui-test--apply
      conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
     (a2ui-test--apply
@@ -4271,7 +4486,6 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
 (ert-deftest a2ui-validation-reports-wrong-type ()
   (let* ((conn (a2ui-test--conn))
          (buffer (a2ui--buffer-create conn)))
-    (setq a2ui--render-synchronously t)
     (a2ui-test--apply
      conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
     (a2ui-test--apply
@@ -4283,7 +4497,6 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
 
 (ert-deftest a2ui-validation-skips-dynamic-values ()
   (let* ((conn (a2ui-test--conn)))
-    (setq a2ui--render-synchronously t)
     (a2ui-test--apply
      conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
     (a2ui-test--apply
@@ -4298,8 +4511,7 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
            "Custom" (lambda (&rest _) (vui-text "ok")) :catalog "customcat"
            :schema (a2ui-json-parse
                     "{\"type\":\"object\",\"required\":[\"label\"],\"properties\":{\"label\":{\"type\":\"string\"},\"note\":{\"description\":\"free text\"}}}"))
-          (setq a2ui--render-synchronously t)
-          (a2ui-test--apply
+                (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"customcat\",\"root\":\"root\"}}")
           (setf (a2ui--connection-last-error conn) nil)
           (a2ui-test--apply

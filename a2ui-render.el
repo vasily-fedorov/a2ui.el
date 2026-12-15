@@ -114,6 +114,53 @@ Zero flushes on the next redisplay."
    ((listp value) (apply #'vui-fragment value))
    (t (vui-text (format "%s" value)))))
 
+(defvar a2ui--error-redraw-requested nil
+  "Non-nil when a render reported a new error and requested a redraw.")
+
+(defun a2ui--flush-vui-sync ()
+  "Flush VUI renders, repeating when a render reported a new error."
+  (let ((again t))
+    (while again
+      (setq a2ui--error-redraw-requested nil)
+      (vui-flush-sync)
+      (setq again a2ui--error-redraw-requested))))
+
+(defun a2ui--request-redraw (&optional _surface)
+  "Schedule a VUI render of the current A2UI buffer.
+SURFACE is the informational argument passed by the redraw hook; the
+render targets the connection buffer when it is current, as in normal
+UI calls.  When `a2ui--render-synchronously' is non-nil, flush the VUI
+render synchronously unless a render is already in progress."
+  (when-let* ((instance (vui-get-instance (current-buffer))))
+    (vui-set-state :tick #'1+ instance)
+    (when (and a2ui--render-synchronously
+               (not (and (boundp 'vui--rendering-p)
+                         (symbol-value 'vui--rendering-p))))
+      (a2ui--flush-vui-sync))))
+
+(defun a2ui--render-error-key (child-id)
+  "Return the per-instance key used to deduplicate render errors."
+  (or a2ui--render-node-key a2ui--render-full-key child-id))
+
+(defun a2ui--report-render-error (connection surface key code message)
+  "Report render CODE and MESSAGE for KEY of SURFACE on CONNECTION once.
+The error is remembered until KEY renders healthy again or its
+component changes; a new error requests a root redraw.  Return non-nil
+when the error was reported."
+  (let* ((table (a2ui--surface-render-errors surface))
+         (signature (list code message)))
+    (unless (equal (gethash key table) signature)
+      (puthash key signature table)
+      (a2ui--report-error connection code message 'render)
+      (setq a2ui--error-redraw-requested t)
+      (a2ui--request-redraw)
+      t)))
+
+(defun a2ui--clear-render-error (surface key)
+  "Forget any reported render error for KEY of SURFACE."
+  (when (hash-table-p (a2ui--surface-render-errors surface))
+    (remhash key (a2ui--surface-render-errors surface))))
+
 (defun a2ui--errors-vnode (connection)
   "Return a vnode showing recent errors of CONNECTION, or nil."
   (let* ((errors (seq-filter (lambda (entry) (eq (nth 1 entry) 'error))
@@ -141,7 +188,7 @@ Zero flushes on the next redisplay."
                     (mapcar (lambda (id)
                               (when-let* ((surface (a2ui--surface-get connection id)))
                                 (vui-component 'a2ui-surface
-                                  :key (list 'a2ui-surface id
+                                  :key (list 'a2ui id
                                              (a2ui--surface-generation surface))
                                   :surface surface
                                   :revision (a2ui--surface-revision surface))))
@@ -187,13 +234,16 @@ Zero flushes on the next redisplay."
 
 (defun a2ui--node-vnode (surface node child-id context-path)
   "Return a vnode for NODE of SURFACE."
-  (let ((connection a2ui--current-connection))
+  (let ((connection a2ui--current-connection)
+        (key (a2ui--render-error-key child-id)))
     (cond
      ((null node)
+      (a2ui--clear-render-error surface key)
       (vui-text (format "⟪missing: %s⟫" child-id)
                 :help-echo child-id :face 'a2ui-muted))
      ((gethash (a2ui--node-id node)
                (a2ui--surface-validation-errors surface))
+      (a2ui--clear-render-error surface key)
       (let ((errors (gethash (a2ui--node-id node)
                              (a2ui--surface-validation-errors surface))))
         (vui-text (format "⟪invalid: %s (%s): %s⟫"
@@ -207,22 +257,24 @@ Zero flushes on the next redisplay."
                        (a2ui--surface-catalogs surface))))
         (if (null renderer)
             (progn
-              (a2ui--report-error connection "UNKNOWN_COMPONENT"
-                                  (format "No renderer for component %s"
-                                          (a2ui--node-type node))
-                                  'render)
+              (a2ui--report-render-error connection surface key
+                                         "UNKNOWN_COMPONENT"
+                                         (format "No renderer for component %s"
+                                                 (a2ui--node-type node)))
               (vui-text (format "⟪unknown: %s (%s)⟫"
                                 (a2ui--node-type node) child-id)
                         :help-echo (format "No renderer registered for %s"
                                            (a2ui--node-type node))
                         :face 'a2ui-muted))
           (condition-case err
-              (a2ui--normalize-vnode
-               (funcall renderer node context-path surface))
+              (let ((vnode (a2ui--normalize-vnode
+                            (funcall renderer node context-path surface))))
+                (a2ui--clear-render-error surface key)
+                vnode)
             (error
-             (a2ui--report-error connection "RENDER_ERROR"
-                                 (error-message-string err)
-                                 'render)
+             (a2ui--report-render-error connection surface key
+                                        "RENDER_ERROR"
+                                        (error-message-string err))
              (vui-text (format "⟪error: %s⟫" (a2ui--node-type node))
                        :help-echo (error-message-string err)
                        :face 'a2ui-muted)))))))))
@@ -272,18 +324,11 @@ CONTEXT-PATH is the iterator path of the instance."
           (push (vui-text "  (empty list)" :face 'a2ui-muted) result)))))
     (nreverse result)))
 
-(defun a2ui--request-redraw (&optional _surface)
-  "Schedule a VUI render of the current A2UI buffer."
-  (when-let* ((instance (vui-get-instance (current-buffer))))
-    (vui-set-state :tick #'1+ instance)))
-
 (defun a2ui--redraw-surface (surface)
   "Mark SURFACE for redraw."
   (when (a2ui--surface-p surface)
     (a2ui--surface-touch surface)
-    (a2ui--request-redraw surface)
-    (when a2ui--render-synchronously
-      (vui-flush-sync))))
+    (a2ui--request-redraw surface)))
 
 (defun a2ui-render-connection (connection)
   "Redraw every surface of CONNECTION."
@@ -293,9 +338,7 @@ CONTEXT-PATH is the iterator path of the instance."
         (dolist (id (a2ui--connection-surface-order connection))
           (when-let* ((surface (a2ui--surface-get connection id)))
             (a2ui--surface-touch surface)))
-        (a2ui--request-redraw)
-        (when a2ui--render-synchronously
-          (vui-flush-sync))))))
+        (a2ui--request-redraw)))))
 
 (defun a2ui-refresh ()
   "Redraw every surface of the current connection."
@@ -347,9 +390,7 @@ CONTEXT-PATH is the iterator path of the instance."
           (let ((a2ui--current-connection connection))
             (dolist (result results)
               (a2ui--apply-result-now result))
-            (a2ui--request-redraw)
-            (when a2ui--render-synchronously
-              (vui-flush-sync))))))
+            (a2ui--request-redraw)))))
     results))
 
 (defun a2ui--apply-result-now (_result)
@@ -368,7 +409,7 @@ Rendering is driven by surface revisions, so there is no buffer patch."
           (vui-stream-append a2ui--stream
                              (vui-text (string-trim text) :face 'a2ui-body))
           (when a2ui--render-synchronously
-            (vui-flush-sync)))))))
+            (a2ui--flush-vui-sync)))))))
 
 (setq a2ui--request-redraw-function #'a2ui--request-redraw)
 

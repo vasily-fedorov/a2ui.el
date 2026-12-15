@@ -75,8 +75,8 @@ function RPC (`a2ui-call-renderer-function-*`,
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
 (`a2ui-validation-*`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite reports 278 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 278.
+(`a2ui-.*-logs-.*-frame`). The suite reports 288 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 288.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate
@@ -117,18 +117,21 @@ member fails to resolve); sync the one package. The script exits 2 when
 the venv is missing and 1 when the server does not start, so it is safe
 in CI as a documented skip.
 
-Expected output, and what it means:
+Expected output shape, and what it means:
 
 ```
-applied=1 surfaces=1 root=nil buffer-bytes=268
+applied=1 surfaces=1 root=nil buffer-bytes=<rendered size>
 ```
 
-`applied=1` proves exactly one A2UI envelope was applied even though the
-server sends the same envelope twice (once inside `status.message.parts`,
-once inside `artifact.parts`). `root=nil` is correct for protocol 1.0:
+The stable fields are `applied=1 surfaces=1 root=nil`. `applied=1` proves
+exactly one A2UI envelope was applied even though the server sends the
+same envelope twice (once inside `status.message.parts`, once inside
+`artifact.parts`). `root=nil` is correct for protocol 1.0:
 `createSurface` carries its components directly, and the surface's `root`
 slot is only filled by the v0.8 `beginRendering` form. Do not read
-`root=nil` as a failure.
+`root=nil` as a failure. `buffer-bytes` is the rendered buffer size and
+must be re-measured on the next live run; the earlier value of 268
+predates the VUI migration and is historical, not a current expectation.
 
 Set `PORT=…` to move off 10010.
 
@@ -233,9 +236,10 @@ after the surfaces and that a second turn appends rather than rewrites;
 input leave the buffer untouched; `a2ui-a2a-result-text-extraction`
 proves the A2A text parts are concatenated and the user-role echo is
 skipped; `a2ui-agui-text-message-accumulates` proves the AG-UI
-`TEXT_MESSAGE_CONTENT` deltas fold into one paragraph. The replay that
-`a2ui-render-connection` performs after erasing the buffer has no direct
-test and is exercised by hand.
+`TEXT_MESSAGE_CONTENT` deltas fold into one paragraph.
+`a2ui-render-refresh-preserves-agent-text` proves that a surface refresh
+or `a2ui-render-connection` redraw leaves the `vui-stream` transcript
+text in the buffer.
 
 To see the text itself rather than the stand's one-line summary, run the
 scripted agent (`"$A2UI_UPSTREAM/.venv/bin/python" -m a2ui_e2e_agent
@@ -253,8 +257,9 @@ the data model of the surface at point and never includes the prose.
   fields in batch mode, but real typing, mouse use and window resizing
   are verified by hand. Field state survives a sibling write (see the
   slider/TextField tests), which is the part that used to break.
-- **The `menu-choice` minibuffer path** needs interactive input and is
-  asserted structurally instead.
+- **Real interactive minibuffer input** for `ChoicePicker`/`vui-select`
+  needs a user; the unit tests stub `completing-read` to assert the
+  selection writes the data model.
 - **Streamable HTTP for MCP.** No server here offers it; the code path is
   exercised by unit tests over synthesized bodies only.
 - **v0.10.** It does not exist upstream: `specification/versions.json`
