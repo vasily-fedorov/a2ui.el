@@ -407,7 +407,11 @@
          (a2ui-on-error-functions
           (list (lambda (_conn plist) (push (plist-get plist :code) errors)))))
     (should (null (a2ui-handle-message conn (a2ui-json-parse "{\"somethingNew\":{}}"))))
-    (should (equal errors '("UNKNOWN_MESSAGE")))))
+    (should-not errors)
+    (should-not (a2ui--connection-last-error conn))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'warning))
+      (should (equal (nth 2 entry) "UNKNOWN_MESSAGE")))))
 
 (ert-deftest a2ui-v09-data-update-applies ()
   (let ((conn (a2ui-test--conn)))

@@ -576,6 +576,15 @@ real connection, records the error in its log."
     (run-hook-with-args 'a2ui-on-error-functions connection plist)
     plist))
 
+(defun a2ui--report-warning (connection code message)
+  "Record a warning for CONNECTION in its log.
+Unlike `a2ui--report-error' a warning never sets `last-error' and
+never runs `a2ui-on-error-functions'."
+  (when (a2ui--connection-p connection)
+    (push (list (float-time) 'warning code message)
+          (a2ui--connection-log connection)))
+  nil)
+
 (defun a2ui--connection-live-p (connection)
   "Return non-nil when CONNECTION can still receive messages."
   (and connection
@@ -754,10 +763,9 @@ the surface id to redraw, :data-changed and :removed."
       ('delete-surface
        (a2ui--handle-delete-surface connection (cdr envelope)))
       (_
-       (a2ui--report-error connection "UNKNOWN_MESSAGE"
-                           (format "Unknown A2UI envelope: %s"
-                                   (string-join (mapcar #'car message) ", "))
-                           'protocol)
+       (a2ui--report-warning connection "UNKNOWN_MESSAGE"
+                             (format "Unknown A2UI envelope: %s"
+                                     (string-join (mapcar #'car message) ", ")))
        nil))))
 
 ;;; Value resolution
