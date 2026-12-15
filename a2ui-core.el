@@ -401,19 +401,50 @@ Deleting the root yields `a2ui--null'."
      ((equal op "remove") (a2ui--json-patch-remove document path))
      ((equal op "replace") (a2ui--json-patch-replace document path value))
      ((equal op "move")
-      (let* ((from (a2ui--ptr-parse (a2ui--jget operation "from")))
-             (moved (a2ui--json-patch-value document from))
-             (without (a2ui--json-patch-remove document from)))
-        (a2ui--json-patch-add without path moved)))
+      (let ((from (a2ui--ptr-parse (a2ui--jget operation "from"))))
+        (cond
+         ((equal from path) document)
+         ((and (< (length from) (length path))
+               (equal from (cl-subseq path 0 (length from))))
+          (error "JSON Patch: cannot move a value into its own child"))
+         (t
+          (let* ((moved (a2ui--json-patch-value document from))
+                 (without (a2ui--json-patch-remove document from)))
+            (a2ui--json-patch-add without path moved))))))
      ((equal op "copy")
       (let* ((from (a2ui--ptr-parse (a2ui--jget operation "from")))
              (copied (a2ui--json-patch-value document from)))
         (a2ui--json-patch-add document path copied)))
      ((equal op "test")
-      (unless (equal (a2ui--json-patch-value document path) value)
+      (unless (a2ui--json-equal (a2ui--json-patch-value document path) value)
         (error "JSON Patch: test failed at %S" path))
       document)
      (t (error "JSON Patch: unknown op %S" op)))))
+
+(defun a2ui--json-equal (left right)
+  "Return non-nil when JSON values LEFT and RIGHT are semantically equal.
+Objects compare by key set and values regardless of member order, and
+numbers compare numerically, as RFC 6902 requires for \"test\"."
+  (cond
+   ((and (numberp left) (numberp right))
+    (= left right))
+   ((and (vectorp left) (vectorp right))
+    (and (= (length left) (length right))
+         (let ((index 0)
+               (same t))
+           (while (and same (< index (length left)))
+             (unless (a2ui--json-equal (aref left index) (aref right index))
+               (setq same nil))
+             (setq index (1+ index)))
+           same)))
+   ((and (a2ui--jobject-p left) (a2ui--jobject-p right))
+    (and (= (length left) (length right))
+         (cl-every (lambda (cell)
+                     (let ((other (assoc (car cell) right)))
+                       (and other
+                            (a2ui--json-equal (cdr cell) (cdr other)))))
+                   left)))
+   (t (equal left right))))
 
 (defun a2ui--json-patch-apply (document patch)
   "Apply RFC 6902 JSON PATCH array to DOCUMENT and return the result."

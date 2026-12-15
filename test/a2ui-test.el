@@ -3912,7 +3912,22 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
       (should (equal (a2ui--jget (aref (a2ui--jget patched "items") 1) "name") "x")))
     (should-error (a2ui--json-patch-apply
                    doc
-                   (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a/b\",\"value\":5}]")))))
+                   (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a/b\",\"value\":5}]")))
+    (let ((reordered (a2ui-json-parse "{\"a\":{\"b\":1,\"c\":2}}")))
+      (should (a2ui--json-patch-apply
+               reordered
+               (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a\",\"value\":{\"c\":2,\"b\":1}}]")))
+      (should (a2ui--json-patch-apply
+               (a2ui-json-parse "{\"a\":1}")
+               (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a\",\"value\":1.0}]"))))
+    (let ((tree (a2ui-json-parse "{\"a\":{\"b\":1}}")))
+      (should (equal (a2ui--json-patch-apply
+                      tree
+                      (a2ui-json-parse "[{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/a\"}]"))
+                     tree))
+      (should-error (a2ui--json-patch-apply
+                     tree
+                     (a2ui-json-parse "[{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/a/b\"}]"))))))
 
 (ert-deftest a2ui-a2a-activity-delta-applies-patch ()
   (let* ((conn (a2ui-test--conn))
