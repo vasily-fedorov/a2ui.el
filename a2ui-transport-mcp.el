@@ -164,6 +164,7 @@ a reset counter cannot overwrite a live callback."
       (setq id (1+ id)))
     (setq next id)
     (let ((request (a2ui-mcp-request id method params)))
+      (a2ui--log-frame connection 'sent (a2ui-json-serialize request))
       (a2ui--mcp-set-option connection :next-id next)
       (a2ui--mcp-set-option connection :pending pending)
       (when callback
@@ -219,6 +220,8 @@ The result belongs to CONNECTION."
 
 (defun a2ui-mcp-dispatch (connection object)
   "Handle one JSON-RPC message OBJECT received by CONNECTION."
+  (when object
+    (a2ui--log-frame connection 'received (a2ui-json-serialize object)))
   (cond
    ((null object) nil)
    ((a2ui--jhas object "error")
@@ -451,6 +454,7 @@ registered in `:pending'.  The stdio path writes the line to the
 process; the HTTP path starts a detached curl whose only job is to
 deliver the body and release the scratch file and buffer, so no
 pending entry and no waiting callback are created."
+  (a2ui--log-frame connection 'sent (a2ui-json-serialize notification))
   (if (a2ui--mcp-option connection :process nil)
       (a2ui--mcp-send-stdio connection notification)
     (a2ui--mcp-send-notification-http connection notification)))

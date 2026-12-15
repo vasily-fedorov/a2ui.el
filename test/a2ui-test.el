@@ -2784,6 +2784,23 @@ keys are sorted deterministically so the choice is stable."
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"_meta\":{\"org.a2ui/ui\":\"a2ui://layouts/login\"}}}"))
       (should (equal requested "a2ui://layouts/login")))))
 
+(ert-deftest a2ui-mcp-dispatch-logs-received-frame ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (object (a2ui-json-parse "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"ok\":true}}")))
+    (a2ui-mcp-dispatch conn object)
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'received))
+      (should (equal (nth 2 entry) (a2ui-json-serialize object))))))
+
+(ert-deftest a2ui-mcp-call-logs-sent-frame ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (sent nil))
+    (a2ui--mcp-set-option conn :send (lambda (request) (push request sent)))
+    (a2ui-mcp-call conn "ping" (a2ui-json-parse "{}"))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'sent))
+      (should (equal (nth 2 entry) (a2ui-json-serialize (car sent)))))))
+
 ;;; Facade
 
 (ert-deftest a2ui-render-file-jsonl ()
