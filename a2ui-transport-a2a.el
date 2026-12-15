@@ -673,6 +673,40 @@ The request carries ENVELOPE as its only part."
           (cons "method" "message/send")
           (cons "params" (list (cons "message" message))))))
 
+(defun a2ui-a2a-response-part (envelope)
+  "Return the A2A DataPart carrying rendererFunctionResponse ENVELOPE."
+  (list (cons "kind" "data")
+        (cons "metadata" (list (cons "mimeType" (a2ui-a2a-part-mime))))
+        (cons "data" (vector envelope))))
+
+(defun a2ui-a2a-response-request (connection envelope)
+  "Return a message/send request carrying ENVELOPE on CONNECTION."
+  (let* ((version (a2ui--connection-version connection))
+         (message (a2ui--with-task-fields
+                   connection
+                   (list (cons "role" "user")
+                         (cons "messageId" (format-time-string "%s%N"))
+                         (cons "metadata"
+                               (a2ui--capabilities-metadata version))
+                         (cons "parts"
+                               (vector (a2ui-a2a-response-part envelope)))))))
+    (list (cons "jsonrpc" "2.0")
+          (cons "id" (number-to-string (random 1000000)))
+          (cons "method" "message/send")
+          (cons "params" (list (cons "message" message))))))
+
+(defun a2ui-a2a-send-renderer-response (connection envelope)
+  "Send rendererFunctionResponse ENVELOPE to the A2A server of CONNECTION."
+  (let* ((body (a2ui-json-serialize
+                (a2ui-a2a-response-request connection envelope)))
+         (file (make-temp-file "a2ui_a2a" nil ".json"))
+         (coding-system-for-write 'utf-8-unix))
+    (with-temp-file file (insert body))
+    (a2ui--log-frame connection 'sent body)
+    (a2ui--a2a-start-process connection file
+                             (lambda (chunk)
+                               (a2ui-a2a-handle-chunk connection chunk)))))
+
 (defun a2ui--a2a-buffer-text (buffer)
   "Return the text of BUFFER, or an empty string when it is gone."
   (if (buffer-live-p buffer)
@@ -918,6 +952,10 @@ card speaks."
     (setf (a2ui--connection-send connection)
           (lambda (envelope &optional _meta)
             (a2ui-a2a-send-envelope connection envelope)))
+    (when (eq (or protocol 'a2a) 'a2a)
+      (setf (a2ui--connection-response-sender connection)
+            (lambda (envelope)
+              (a2ui-a2a-send-renderer-response connection envelope))))
     (a2ui--buffer-create connection)
     connection))
 

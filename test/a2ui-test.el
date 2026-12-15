@@ -3969,4 +3969,133 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
       (should (equal (nth 1 entry) 'warning))
       (should (equal (nth 2 entry) "ACTIVITY_DELTA_INVALID")))))
 
+(ert-deftest a2ui-call-renderer-function-sends-value-response ()
+  (let* ((conn (a2ui-test--conn))
+         (sent nil)
+         (called nil)
+         (catalog "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
+    (unwind-protect
+        (progn
+          (a2ui-register-function
+           "getScreenResolution"
+           (lambda (args _context _surface)
+             (setq called args)
+             (vector 1920 1080))
+           :catalog catalog
+           :allowed-callers "rendererOrAgent")
+          (setf (a2ui--connection-response-sender conn)
+                (lambda (envelope) (push envelope sent)))
+          (a2ui-handle-message
+           conn
+           (a2ui-json-parse
+            "{\"callRendererFunction\":{\"functionCallId\":\"fc1\",\"callFunction\":{\"@call\":\"getScreenResolution\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\",\"args\":{\"screenIndex\":0}}}}"))
+          (should (equal (a2ui--jget called "screenIndex") 0))
+          (should (= (length sent) 1))
+          (should (equal (a2ui--jget (car sent) "version") "1.0"))
+          (let* ((response (a2ui--jget (car sent) "rendererFunctionResponse"))
+                 (value (a2ui--jget response "value")))
+            (should (equal (a2ui--jget response "functionCallId") "fc1"))
+            (should (= (aref value 0) 1920)))
+          (should-not (a2ui--connection-last-error conn)))
+      (a2ui-unregister-function "getScreenResolution" catalog))))
+
+(ert-deftest a2ui-call-renderer-function-rejects-renderer-only ()
+  (let* ((conn (a2ui-test--conn))
+         (sent nil)
+         (called nil)
+         (catalog "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
+    (unwind-protect
+        (progn
+          (a2ui-register-function
+           "validateLocal"
+           (lambda (&rest _) (setq called t) "ok")
+           :catalog catalog
+           :allowed-callers "rendererOnly")
+          (setf (a2ui--connection-response-sender conn)
+                (lambda (envelope) (push envelope sent)))
+          (a2ui-handle-message
+           conn
+           (a2ui-json-parse
+            "{\"callRendererFunction\":{\"functionCallId\":\"fc1\",\"callFunction\":{\"@call\":\"validateLocal\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\"}}}"))
+          (should-not called)
+          (let* ((response (a2ui--jget (car sent) "rendererFunctionResponse"))
+                 (error (a2ui--jget response "error")))
+            (should (equal (a2ui--jget error "code") "INVALID_FUNCTION_CALL"))))
+      (a2ui-unregister-function "validateLocal" catalog))))
+
+(ert-deftest a2ui-call-renderer-function-rejects-bad-catalog ()
+  (let* ((conn (a2ui-test--conn))
+         (sent nil))
+    (setf (a2ui--connection-response-sender conn)
+          (lambda (envelope) (push envelope sent)))
+    (a2ui-handle-message
+     conn
+     (a2ui-json-parse
+      "{\"callRendererFunction\":{\"functionCallId\":\"fc1\",\"callFunction\":{\"@call\":\"getScreenResolution\"}}}"))
+    (let* ((response (a2ui--jget (car sent) "rendererFunctionResponse"))
+           (error (a2ui--jget response "error")))
+      (should (equal (a2ui--jget error "code") "INVALID_FUNCTION_CALL")))))
+
+(ert-deftest a2ui-call-renderer-function-without-response-channel-warns ()
+  (let* ((conn (a2ui-test--conn))
+         (called nil)
+         (catalog "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
+    (unwind-protect
+        (progn
+          (a2ui-register-function
+           "getScreenResolution"
+           (lambda (&rest _) (setq called t) "x")
+           :catalog catalog
+           :allowed-callers "rendererOrAgent")
+          (a2ui-handle-message
+           conn
+           (a2ui-json-parse
+            "{\"callRendererFunction\":{\"functionCallId\":\"fc1\",\"callFunction\":{\"@call\":\"getScreenResolution\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\"}}}"))
+          (should-not called)
+          (should-not (a2ui--connection-last-error conn))
+          (let ((entry (car (a2ui--connection-log conn))))
+            (should (equal (nth 1 entry) 'warning))))
+      (a2ui-unregister-function "getScreenResolution" catalog))))
+
+(ert-deftest a2ui-agent-function-response-resolves-pending ()
+  (let* ((conn (a2ui-test--conn))
+         (pending (make-hash-table :test #'equal))
+         (seen nil))
+    (setf (a2ui--connection-options conn)
+          (plist-put (a2ui--connection-options conn)
+                     :pending-agent-calls pending))
+    (puthash "fc9" (lambda (payload) (setq seen payload)) pending)
+    (a2ui-handle-message
+     conn
+     (a2ui-json-parse
+      "{\"agentFunctionResponse\":{\"functionCallId\":\"fc9\",\"value\":{\"valid\":true}}}"))
+    (should seen)
+    (should (equal (a2ui--jget (a2ui--jget seen "value") "valid") t))
+    (should-not (gethash "fc9" pending))))
+
+(ert-deftest a2ui-agent-function-response-unknown-id-warns ()
+  (let ((conn (a2ui-test--conn)))
+    (a2ui-handle-message
+     conn
+     (a2ui-json-parse
+      "{\"agentFunctionResponse\":{\"functionCallId\":\"nope\",\"error\":{\"code\":\"X\",\"message\":\"y\"}}}"))
+    (should-not (a2ui--connection-last-error conn))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'warning)))))
+
+(ert-deftest a2ui-a2a-response-request-shape ()
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse
+                    "{\"rendererFunctionResponse\":{\"functionCallId\":\"fc1\",\"value\":\"ok\"}}"))
+         (request (a2ui-a2a-response-request conn envelope))
+         (parts (a2ui--jget (a2ui--jget (a2ui--jget request "params") "message")
+                            "parts")))
+    (should (equal (a2ui--jget request "method") "message/send"))
+    (should (= (length parts) 1))
+    (let ((part (aref parts 0)))
+      (should (equal (a2ui--jget part "kind") "data"))
+      (should (equal (a2ui--jget (aref (a2ui--jget part "data") 0)
+                                 "rendererFunctionResponse")
+                     (a2ui--jget envelope "rendererFunctionResponse"))))))
+
 (provide 'a2ui-test)

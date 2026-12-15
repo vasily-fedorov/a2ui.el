@@ -720,6 +720,7 @@ returns nil for static children."
   (surfaces (make-hash-table :test #'equal))
   (surface-order nil)
   (send nil)
+  (response-sender nil)
   (state 'connecting)
   (task-id nil)
   (context-id nil)
@@ -952,7 +953,13 @@ the surface id to redraw, :data-changed and :removed."
      ((a2ui--jhas message "dataModelUpdate")
       (setq envelope (cons 'update-data (a2ui--jget message "dataModelUpdate"))))
      ((a2ui--jhas message "deleteSurface")
-      (setq envelope (cons 'delete-surface (a2ui--jget message "deleteSurface")))))
+      (setq envelope (cons 'delete-surface (a2ui--jget message "deleteSurface"))))
+     ((a2ui--jhas message "callRendererFunction")
+      (setq envelope (cons 'call-renderer-function
+                           (a2ui--jget message "callRendererFunction"))))
+     ((a2ui--jhas message "agentFunctionResponse")
+      (setq envelope (cons 'agent-function-response
+                           (a2ui--jget message "agentFunctionResponse")))))
     (pcase (car envelope)
       ('create-surface
        (a2ui--handle-create-surface connection (cdr envelope) version))
@@ -962,6 +969,10 @@ the surface id to redraw, :data-changed and :removed."
        (a2ui--handle-update-data connection (cdr envelope) version))
       ('delete-surface
        (a2ui--handle-delete-surface connection (cdr envelope)))
+      ('call-renderer-function
+       (a2ui--handle-call-renderer-function connection (cdr envelope) version))
+      ('agent-function-response
+       (a2ui--handle-agent-function-response connection (cdr envelope)))
       (_
        (a2ui--report-warning connection "UNKNOWN_MESSAGE"
                              (format "Unknown A2UI envelope: %s"
@@ -1272,6 +1283,53 @@ The standard catalog is always tried last."
               (cons "components" (nreverse components)))))
     (a2ui--inline-catalog-names))))
 
+(defvar a2ui--function-registry (make-hash-table :test #'equal)
+  "Function handlers keyed by (CATALOG . NAME).")
+
+(defconst a2ui--standard-function-metadata
+  '("required" "regex" "length" "numeric" "email" "formatString"
+    "formatNumber" "formatCurrency" "formatDate" "pluralize"
+    "openUrl" "and" "or" "not")
+  "Names of functions defined by the standard basic catalog.")
+
+(defun a2ui--standard-catalog-id-p (catalog)
+  "Return non-nil when CATALOG is a standard catalog id."
+  (and (stringp catalog)
+       (seq-some (lambda (cell) (equal catalog (cdr cell)))
+                 a2ui-standard-catalog-ids)))
+
+(cl-defun a2ui-register-function (name fn &key catalog
+                                       (allowed-callers "rendererOnly")
+                                       requires-user-activation)
+  "Register function NAME with handler FN under CATALOG.
+FN is called as (FN ARGS CONTEXT SURFACE) and returns a JSON value.
+ALLOWED-CALLERS is \"rendererOnly\", \"agentOnly\" or
+\"rendererOrAgent\"; REQUIRES-USER-ACTIVATION blocks agent calls."
+  (let* ((catalog (or catalog
+                      (cdr (assoc "v1.0" a2ui-standard-catalog-ids))))
+         (key (cons catalog name)))
+    (puthash key (list :handler fn
+                       :allowed-callers allowed-callers
+                       :requires-user-activation requires-user-activation)
+             a2ui--function-registry)
+    name))
+
+(defun a2ui-unregister-function (name &optional catalog)
+  "Remove function NAME from CATALOG."
+  (remhash (cons (or catalog
+                     (cdr (assoc "v1.0" a2ui-standard-catalog-ids)))
+                 name)
+           a2ui--function-registry))
+
+(defun a2ui--function-definition (name catalog)
+  "Return the registration plist of NAME in CATALOG, or nil."
+  (or (gethash (cons catalog name) a2ui--function-registry)
+      (when (and (a2ui--standard-catalog-id-p catalog)
+                 (member name a2ui--standard-function-metadata))
+        (list :handler nil
+              :allowed-callers "rendererOnly"
+              :requires-user-activation (equal name "openUrl")))))
+
 (defconst a2ui-version-protocol-strings
   '(("v0.8" . "v0.8")
     ("v0.9" . "v0.9")
@@ -1386,6 +1444,146 @@ looked up in `a2ui-local-action-functions' first."
         (when send
           (funcall send envelope))
         envelope))))
+
+(defun a2ui--resolve-call-args (value context surface)
+  "Resolve dynamic values nested in JSON VALUE for CONTEXT and SURFACE."
+  (cond
+   ((vectorp value)
+    (vconcat (mapcar (lambda (each)
+                       (a2ui--resolve-call-args each context surface))
+                     (append value nil))))
+   ((a2ui--jobject-p value)
+    (let* ((version (or (and surface (a2ui--surface-version surface)) "v1.0"))
+           (form (a2ui--normalize-value version value)))
+      (if (memq (car form) '(:path :call))
+          (a2ui-resolve-value form context surface)
+        (mapcar (lambda (cell)
+                  (cons (car cell)
+                        (a2ui--resolve-call-args (cdr cell) context surface)))
+                value))))
+   (t value)))
+
+(defun a2ui--renderer-function-error (call-id code message)
+  "Return a rendererFunctionResponse body with ERROR for CALL-ID."
+  (list (cons "functionCallId" call-id)
+        (cons "error" (list (cons "code" code)
+                            (cons "message" message)))))
+
+(defun a2ui--renderer-response-envelope (body)
+  "Return the v1.0 envelope carrying rendererFunctionResponse BODY."
+  (list (cons "version" "1.0")
+        (cons "rendererFunctionResponse" body)))
+
+(defun a2ui--send-renderer-function-response (connection body)
+  "Send rendererFunctionResponse BODY on CONNECTION."
+  (let ((sender (a2ui--connection-response-sender connection)))
+    (when sender
+      (funcall sender (a2ui--renderer-response-envelope body)))))
+
+(defun a2ui--call-renderer-function-body (connection payload _version)
+  "Return the rendererFunctionResponse body for callRendererFunction PAYLOAD."
+  (let* ((call-id (a2ui--jget payload "functionCallId"))
+         (call (a2ui--jget payload "callFunction"))
+         (name (a2ui--jget call "@call"))
+         (catalog (a2ui--jget call "catalogId"))
+         (surface-id (a2ui--jget payload "surfaceId"))
+         (surface (and (stringp surface-id)
+                       (a2ui--surface-get connection surface-id))))
+    (cond
+     ((not (a2ui--jhas call "@call"))
+      (a2ui--renderer-function-error call-id "INVALID_FUNCTION_CALL"
+                                     "callFunction.@call is missing"))
+     ((not (stringp name))
+      (a2ui--renderer-function-error call-id "INVALID_FUNCTION_CALL"
+                                     "callFunction.@call is not a string"))
+     ((not (a2ui--jhas call "catalogId"))
+      (a2ui--renderer-function-error call-id "INVALID_FUNCTION_CALL"
+                                     "callFunction.catalogId is missing"))
+     ((not (stringp catalog))
+      (a2ui--renderer-function-error call-id "INVALID_FUNCTION_CALL"
+                                     "callFunction.catalogId is not a string"))
+     ((and (stringp surface-id) (null surface))
+      (a2ui--renderer-function-error call-id "INVALID_FUNCTION_CALL"
+                                     (format "Unknown surface %s" surface-id)))
+     (t
+      (let ((definition (a2ui--function-definition name catalog)))
+        (cond
+         ((null definition)
+          (a2ui--renderer-function-error
+           call-id "INVALID_FUNCTION_CALL"
+           (format "Function %s is not registered in catalog %s" name catalog)))
+         ((not (member (plist-get definition :allowed-callers)
+                       '("agentOnly" "rendererOrAgent")))
+          (a2ui--renderer-function-error
+           call-id "INVALID_FUNCTION_CALL"
+           (format "Function %s cannot be called by agent (allowedCallers is %s)"
+                   name (plist-get definition :allowed-callers))))
+         ((plist-get definition :requires-user-activation)
+          (a2ui--renderer-function-error
+           call-id "INVALID_FUNCTION_CALL"
+           (format "Function %s requires user activation" name)))
+         ((null (plist-get definition :handler))
+          (a2ui--renderer-function-error
+           call-id "INVALID_FUNCTION_CALL"
+           (format "Function %s has no local implementation" name)))
+         (t
+          (condition-case err
+              (let* ((surface (and (stringp surface-id) surface))
+                     (args (a2ui--resolve-call-args
+                            (a2ui--jget call "args") nil surface))
+                     (value (funcall (plist-get definition :handler)
+                                     args nil surface)))
+                (list (cons "functionCallId" call-id)
+                      (cons "value" value)))
+            (error
+             (a2ui--renderer-function-error
+              call-id "EXECUTION_ERROR" (error-message-string err)))))))))))
+
+(defun a2ui--handle-call-renderer-function (connection payload version)
+  "Handle a callRendererFunction PAYLOAD on CONNECTION.
+VERSION is the negotiated protocol version."
+  (let ((call-id (a2ui--jget payload "functionCallId")))
+    (cond
+     ((not (stringp call-id))
+      (a2ui--report-warning connection "INVALID_FUNCTION_CALL"
+                            "callRendererFunction without functionCallId")
+      nil)
+     ((null (a2ui--connection-response-sender connection))
+      (a2ui--report-warning
+       connection "RENDERER_FUNCTION_UNAVAILABLE"
+       (format "No rendererFunctionResponse channel on %s; %s not executed"
+               (a2ui--connection-kind connection) call-id))
+      nil)
+     (t
+      (let ((body (a2ui--call-renderer-function-body connection payload version)))
+        (a2ui--send-renderer-function-response connection body)
+        body)))))
+
+(defun a2ui--handle-agent-function-response (connection payload)
+  "Resolve the pending renderer-initiated call named by PAYLOAD."
+  (let ((call-id (a2ui--jget payload "functionCallId"))
+        (pending (plist-get (a2ui--connection-options connection)
+                            :pending-agent-calls)))
+    (cond
+     ((not (stringp call-id))
+      (a2ui--report-warning connection "INVALID_FUNCTION_RESPONSE"
+                            "agentFunctionResponse without functionCallId")
+      nil)
+     ((and (not (a2ui--jhas payload "value"))
+           (not (a2ui--jhas payload "error")))
+      (a2ui--report-warning connection "INVALID_FUNCTION_RESPONSE"
+                            (format "agentFunctionResponse %s has neither value nor error"
+                                    call-id))
+      nil)
+     ((and (hash-table-p pending) (gethash call-id pending))
+      (let ((callback (gethash call-id pending)))
+        (remhash call-id pending)
+        (funcall callback payload)
+        payload))
+     (t
+      (a2ui--report-warning connection "INVALID_FUNCTION_RESPONSE"
+                            (format "No pending call for %s" call-id))
+      nil))))
 
 ;;; Streaming parsers
 ;;

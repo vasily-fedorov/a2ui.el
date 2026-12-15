@@ -596,6 +596,13 @@ connection."
       (a2ui--mcp-start-stdio connection command-or-url))
     (setf (a2ui--connection-send connection)
           (a2ui--mcp-action-sender connection))
+    (setf (a2ui--connection-response-sender connection)
+          (lambda (envelope)
+            (a2ui-mcp-call
+             connection "tools/call"
+             (list (cons "name" "a2ui_function_response")
+                   (cons "arguments"
+                         (a2ui--jget envelope "rendererFunctionResponse"))))))
     (a2ui--buffer-create connection)
     (a2ui--mcp-handshake connection)
     (setf (a2ui--connection-state connection) 'ready)
