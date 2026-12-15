@@ -70,13 +70,13 @@ of falling through to the next candidate or a placeholder."
 
 (a2ui-register-component
  "Column"
- (lambda (node context surface)
+ (lambda (node context _surface)
    (apply #'vui-vstack :indent a2ui-indent-step
           (a2ui-render-children node "children" context))))
 
 (a2ui-register-component
  "Row"
- (lambda (node context surface)
+ (lambda (node context _surface)
    (apply #'vui-hstack :spacing 2
           (a2ui-render-children node "children" context))))
 
@@ -109,64 +109,6 @@ of falling through to the next candidate or a placeholder."
                 (a2ui-render-children node "children" context))
        (apply #'vui-vstack :indent a2ui-indent-step
               (a2ui-render-children node "children" context))))))
-
-(a2ui-register-component
- "Tabs"
- (lambda (node context surface)
-   (let* ((id (a2ui--node-id node))
-          (raw (a2ui--unwrap-raw (a2ui--node-prop node "tabs")))
-          (items (if (vectorp raw) (append raw nil) nil))
-          (stored (a2ui--state surface id "active" 0))
-          (active (if (and items (integerp stored) (>= stored 0)
-                           (< stored (length items)))
-                      stored
-                    0)))
-     ;; `push-button' draws its own brackets, so the active tab is
-     ;; marked with a bullet instead of wrapping the button in more.
-     (dotimes (index (length items))
-       (let ((item (nth index items))
-             (position index))
-         (a2ui--insert-chrome (if (= position active) "• " "  "))
-         (widget-create 'push-button
-                        :tag (or (a2ui--jget item "title")
-                                 (format "Tab %d" (1+ position)))
-                        :help-echo (format "Show tab %d" (1+ position))
-                        :action (lambda (&rest _)
-                                  (a2ui--set-state surface id "active" position)
-                                  (a2ui--redraw-surface surface)))
-         (a2ui--insert-chrome " ")))
-     (a2ui--newline-indent)
-     (let* ((item (nth active items))
-            (child (and item (a2ui--jget item "child"))))
-       (when (and child (stringp child))
-         (a2ui--render-node a2ui--current-connection surface child context)))
-     nil)))
-
-(a2ui-register-component
- "Modal"
- (lambda (node context surface)
-   (let* ((id (a2ui--node-id node))
-          (open (a2ui--state surface id "open" nil))
-          (trigger (or (a2ui--string node "trigger" context surface)
-                       (a2ui--string node "entryPointChild" context surface)))
-          (content (or (a2ui--string node "content" context surface)
-                       (a2ui--string node "contentChild" context surface))))
-     (widget-create 'push-button
-                    :tag (if open "▾ Close" "▸ Open")
-                    :action (lambda (&rest _)
-                              (a2ui--set-state surface id "open" (not open))
-                              (a2ui--redraw-surface surface)))
-     (when open
-       (let ((a2ui--current-indent (+ a2ui--current-indent a2ui-indent-step)))
-         (when trigger
-           (a2ui--newline-indent)
-           (a2ui--render-node a2ui--current-connection surface trigger
-                              context))
-         (when content
-           (a2ui--newline-indent)
-           (a2ui--render-node a2ui--current-connection surface content
-                              context))))
-     nil)))
 
 ;;;; Display
 
@@ -414,12 +356,60 @@ A binding may resolve to a string or to JSON null, neither of which
   (let ((value (a2ui-resolve-value (a2ui--node-prop node key) context surface)))
     (if (numberp value) value default)))
 
-(defun a2ui--insert-label (node context surface)
-  "Insert the label of NODE followed by \": \", unless it has none.
-CONTEXT and SURFACE resolve the label binding.  A bare separator in
-front of a field reads as an empty label."
-  (when-let ((label (a2ui--text node "label" context surface)))
-    (a2ui--insert-chrome (concat label ": "))))
+(vui-defcomponent a2ui-datetime-field (path pattern hint value surface)
+  "DateTimeInput with a draft that keeps invalid text across renders."
+  :state ((draft value) (written value))
+  :on-update
+  (unless (equal value written)
+    (vui-set-state :draft value)
+    (vui-set-state :written value))
+  :render
+  (vui-field
+   :key 'field
+   :value draft
+   :size 20
+   :placeholder hint
+   :on-change
+   (lambda (text)
+     (vui-set-state :draft text)
+     (when (and path (string-match-p pattern text))
+       (vui-set-state :written text)
+       (a2ui-write-value path text surface)))))
+
+(vui-defcomponent a2ui-tabs (items render-child)
+  "Tabs with local active-tab state."
+  :state ((active 0))
+  :render
+  (let* ((count (length items))
+         (index (if (and (integerp active) (>= active 0) (< active count))
+                    active
+                  0))
+         (active-item (nth index items)))
+    (vui-vstack
+     (vui-hstack :spacing 1
+      (cl-loop
+       for item in items
+       for i from 0
+       collect
+       (let ((position i))
+         (vui-button (if (= position index) (format "• %s" (car item)) (car item))
+                     :key (list 'tab position)
+                     :on-click (lambda () (vui-set-state :active position))))))
+     (when active-item
+       (funcall render-child active-item)))))
+
+(vui-defcomponent a2ui-modal (trigger content render-child)
+  "Modal with local open/closed state."
+  :state ((open nil))
+  :render
+  (vui-vstack
+   (vui-button (if open "▾ Close" "▸ Open")
+               :key 'toggle
+               :on-click (lambda () (vui-set-state :open (not open))))
+   (when open
+     (let ((trigger-vnode (when trigger (funcall render-child trigger)))
+           (content-vnode (when content (funcall render-child content))))
+       (vui-vstack trigger-vnode content-vnode)))))
 
 (a2ui-register-component
  "Button"
@@ -427,82 +417,57 @@ front of a field reads as an empty label."
    (let* ((label (a2ui--node-label node context surface))
           (action (a2ui--action-of node))
           (target-id (a2ui--node-id node)))
-     (widget-create 'push-button
-                    :tag label
-                    :help-echo (or (car action) label)
-                    :action (lambda (&rest _)
-                              ;; The action runs outside rendering, so
-                              ;; the dynamic context must be re-bound.
-                              (let ((a2ui--current-surface surface)
-                                    (a2ui--current-connection
-                                     a2ui--current-connection))
-                                 (a2ui-dispatch-action target-id
-                                                       (or (car action) "click")
-                                                       ;; The raw context, not
-                                                       ;; the IR (:raw ...) form.
-                                                       (cdr action))))))
-     nil))
+     (vui-button label
+                 :key (a2ui--widget-key 'button)
+                 :help-echo (or (car action) label)
+                 :on-click
+                 (lambda ()
+                   (let ((a2ui--current-surface surface)
+                         (a2ui--current-connection a2ui--current-connection))
+                     (a2ui-dispatch-action target-id
+                                           (or (car action) "click")
+                                           (cdr action))))))))
 
 (a2ui-register-component
  "TextField"
  (lambda (node context surface)
    (let* ((path (a2ui--bound-path node "value" context))
-          (hint (or (a2ui--text node "variant" context surface)
-                    (a2ui--text node "textFieldType" context surface)
+          (hint (or (a2ui-node-string node "variant" context surface)
+                    (a2ui-node-string node "textFieldType" context surface)
                     ""))
-          ;; A number written by a Slider on the same path is a real
-          ;; value; rendering it as "" emptied the field.
-          (initial (or (a2ui--string node "value" context surface) ""))
-          (obscured (string-match-p "obscur\\|password" hint)))
-     (a2ui--insert-label node context surface)
-     (if obscured
-         (widget-create 'push-button
-                        :tag (make-string (max 3 (length initial)) ?•)
-                        :help-echo "Set a new value"
-                        :action (lambda (&rest _)
-                                  (a2ui--write-path path
-                                                    (read-passwd "New value: ")
-                                                    surface)))
-       (widget-create 'editable-field
-                      :value initial
-                      ;; Without :size an empty value makes a
-                      ;; zero-width field and typing is ambiguous.
-                      :size (max 20 (1+ (length initial)))
-                      :format "%v"
-                      :help-echo (or (a2ui--text node "placeholder" context surface)
-                                     (a2ui--text node "label" context surface))
-                      :notify (lambda (widget &rest _)
-                                (a2ui--write-path path (widget-value widget)
-                                                  surface))))
-      nil)))
+          (initial (or (a2ui-node-string node "value" context surface) ""))
+          (obscured (string-match-p "obscur\\|password" hint))
+          (label (a2ui-node-string node "label" context surface))
+          (placeholder (or (a2ui-node-string node "placeholder" context surface)
+                           (a2ui-node-string node "label" context surface)
+                           hint)))
+     (vui-hstack :spacing 0
+      (when (and label (not (string-empty-p label)))
+        (vui-text (concat label ": ")))
+      (vui-field
+       :key (a2ui--widget-key 'value)
+       :value initial
+       :size (max 20 (1+ (length initial)))
+       :placeholder placeholder
+       :secret obscured
+       :on-change (lambda (text)
+                    (when path (a2ui-write-value path text surface))))))))
 
 (a2ui-register-component
  "CheckBox"
  (lambda (node context surface)
    (let* ((path (a2ui--bound-path node "value" context))
-          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface)))
-     (widget-create 'checkbox
-                    ;; Only JSON true checks the box: `:null', 0, "" and
-                    ;; "false" are all values a server can send and none
-                    ;; of them means "checked".
-                    :value (eq value t)
-                    ;; The toggle redraws the glyph, which sits next to
-                    ;; read-only chrome, so it must ignore read-only text.
-                    :action
-                    (lambda (widget &rest _)
-                      (let ((inhibit-read-only t))
-                        (widget-value-set widget
-                                          (not (widget-value widget)))
-                        ;; A nil value would serialize as {}, so an
-                        ;; unchecked box writes the JSON false sentinel.
-                        (a2ui--write-path path
-                                          (if (widget-value widget)
-                                              t
-                                            a2ui--false)
-                                          surface))))
-     (insert " ")
-     (a2ui--insert-chrome (or (a2ui--text node "label" context surface) ""))
-     nil)))
+          (value (a2ui-resolve-value (a2ui--node-prop node "value")
+                                     context surface))
+          (label (or (a2ui-node-string node "label" context surface) "")))
+     (vui-checkbox
+      :key (a2ui--widget-key 'value)
+      :checked (eq value t)
+      :label label
+      :on-change (lambda (next)
+                   (when path
+                     (a2ui-write-value path (if next t a2ui--false)
+                                       surface)))))))
 
 (defun a2ui--option-label (item context surface)
   "Return the visible label for option ITEM.
@@ -542,71 +507,55 @@ CONTEXT and SURFACE resolve the bindings."
           (selected (a2ui-resolve-value (a2ui--node-prop node "selections")
                                         context surface)))
      (if multiple
-         (dolist (option options)
-           (widget-create 'checkbox
-                          :value (and (vectorp selected)
-                                      (member (cdr option) (append selected nil))
-                                      t)
-                          :notify
-                          (lambda (widget &rest _)
-                            (let* ((current (a2ui-resolve-value
-                                             (a2ui--node-prop node "selections")
-                                             context surface))
-                                   (current (if (vectorp current)
-                                                (append current nil)
-                                              nil))
-                                   (value (cdr option))
-                                   (next (if (widget-value widget)
-                                             (append current (list value))
-                                           (seq-remove (lambda (each) (equal each value))
-                                                       current))))
-                              (if (and (widget-value widget)
-                                       (> (length next) maximum))
-                                  ;; Over the allowed count: undo the
-                                  ;; tick instead of writing an
-                                  ;; invalid selection list.
-                                  (let ((inhibit-read-only t))
-                                    (widget-value-set widget nil))
-                                (a2ui--write-path path (vconcat next)
-                                                  surface)))))
-           (insert " ")
-           (a2ui--insert-chrome (format "%s" (car option)))
-           (a2ui--newline-indent))
-       (let* ((label (a2ui--text node "label" context surface))
+         (let ((current (if (vectorp selected) (append selected nil) nil)))
+           (vui-vstack
+            (mapcar
+             (lambda (option)
+               (vui-checkbox
+                :key (a2ui--widget-key (list 'option (cdr option)))
+                :checked (and (member (cdr option) current) t)
+                :label (car option)
+                :on-change
+                (lambda (next)
+                  (let* ((live (a2ui-resolve-value
+                                (a2ui--node-prop node "selections")
+                                context surface))
+                         (live (if (vectorp live) (append live nil) nil))
+                         (value (cdr option))
+                         (next-list (if next
+                                        (append live (list value))
+                                      (seq-remove
+                                       (lambda (each) (equal each value))
+                                       live))))
+                    (when (and path
+                               (or (not next) (<= (length next-list) maximum)))
+                      (a2ui-write-value path (vconcat next-list) surface))))))
+             options)))
+       (let* ((label (a2ui-node-string node "label" context surface))
               (resolved (a2ui-resolve-value (a2ui--node-prop node "value")
                                             context surface))
-              ;; A model value that is not one of the options, JSON null
-              ;; among them, makes `menu-choice' report the widget as
-              ;; "invalid"; fall back to the first option instead.
               (current (if (seq-find (lambda (option)
                                        (equal (cdr option) resolved))
                                      options)
                            resolved
                          (cdr (car options)))))
-         (widget-create 'menu-choice
-                        :tag (or label "choice")
-                        ;; The tag is what carries the button overlay:
-                        ;; a menu rendered as a bare "%v" has no button
-                        ;; and cannot be tabbed to or clicked.
-                        :format "%[%t%]: %v"
-                        :value current
-                        ;; `item' takes :tag and :value; passing the
-                        ;; label positionally yields "invalid".
-                        :args (mapcar (lambda (option)
-                                        (list 'item :tag (car option)
-                                              :value (cdr option)))
-                                      options)
-                        :notify (lambda (widget &rest _)
-                                  (a2ui--write-path path (widget-value widget)
-                                                    surface))))
-       nil))))
+         (vui-hstack :spacing 0
+          (when label (vui-text (concat label ": ")))
+          (vui-select
+           :key (a2ui--widget-key 'value)
+           :value current
+           :options (mapcar (lambda (option)
+                              (cons (cdr option) (car option)))
+                            options)
+           :prompt (or label "Select: ")
+           :on-change (lambda (value)
+                        (when path (a2ui-write-value path value surface))))))))))
 
 (a2ui-register-component
  "MultipleChoice"
  (lambda (node context surface)
-   ;; The v0.8 name for the same widget.
-   (let ((renderer (a2ui--component-renderer "ChoicePicker"
-                                             (list a2ui-catalog-standard))))
+   (let ((renderer (a2ui--component-renderer
+                    "ChoicePicker" (list a2ui-catalog-standard))))
      (funcall renderer node context surface))))
 
 (a2ui-register-component
@@ -616,13 +565,7 @@ CONTEXT and SURFACE resolve the bindings."
           (step (a2ui--number-prop node "step" context surface 1))
           (minimum (a2ui--number-prop node "minValue" context surface 0))
           (maximum (a2ui--number-prop node "maxValue" context surface 100))
-          ;; The buttons are clicked long after this render, when
-          ;; `a2ui--current-instance' is no longer bound; the key has to
-          ;; be closed over here to name this instance there.
-          (key a2ui--current-instance)
-          ;; Widget actions re-run the closure of the render that
-          ;; created them, so a captured value would repeat the first
-          ;; increment on every later press.  Read the model instead.
+          (label (a2ui-node-string node "label" context surface))
           (live (lambda ()
                   (let ((value (a2ui-resolve-value
                                 (a2ui--node-prop node "value")
@@ -630,84 +573,111 @@ CONTEXT and SURFACE resolve the bindings."
                     (if (numberp value) value 0))))
           (clamp (lambda (candidate)
                    (max (min minimum maximum)
-                        (min (max minimum maximum) candidate)))))
-     (a2ui--insert-label node context surface)
-     (widget-create 'push-button
-                    :tag "−"
-                    :help-echo "Decrease"
-                    :action (lambda (&rest _)
-                              ;; FORCE-KEY repaints this instance,
-                              ;; because the readout is the only
-                              ;; visible state.
-                              (let ((inhibit-read-only t))
-                                (a2ui--write-path path
-                                                  (funcall clamp
-                                                           (- (funcall live)
-                                                              step))
-                                                  surface
-                                                  key))))
-     (a2ui--insert-chrome
-      (format " %s/%s " (funcall clamp (funcall live))
-              (max minimum maximum))
-      'face 'a2ui-muted)
-     (widget-create 'push-button
-                    :tag "+"
-                    :help-echo "Increase"
-                    :action (lambda (&rest _)
-                              (let ((inhibit-read-only t))
-                                (a2ui--write-path path
-                                                  (funcall clamp
-                                                           (+ (funcall live)
-                                                              step))
-                                                  surface
-                                                  key))))
-     nil)))
+                        (min (max minimum maximum) candidate))))
+          (update (lambda (delta)
+                    (when path
+                      (a2ui-write-value path
+                                        (funcall clamp
+                                                 (+ (funcall live) delta))
+                                        surface))))
+          (current (funcall clamp (funcall live)))
+          (range-max (max minimum maximum)))
+     (vui-hstack :spacing 1
+      (when (and label (not (string-empty-p label)))
+        (vui-text (concat label ": ")))
+      (vui-button "−" :key (a2ui--widget-key 'decrease)
+                  :help-echo "Decrease"
+                  :on-click (lambda () (funcall update (- step))))
+      (vui-text (format "%s/%s" current range-max) :face 'a2ui-muted)
+      (vui-button "+" :key (a2ui--widget-key 'increase)
+                  :help-echo "Increase"
+                  :on-click (lambda () (funcall update step)))))))
 
 (a2ui-register-component
  "DateTimeInput"
  (lambda (node context surface)
    (let* ((path (a2ui--bound-path node "value" context))
-          (value (a2ui-resolve-value (a2ui--node-prop node "value") context surface))
-          ;; Only an explicit false disables the date; a missing
-          ;; property keeps the default.  Time is the opposite: it is
-          ;; opt-in, and JSON false must not read as "some value".
-          (date (not (eq (a2ui-resolve-value (a2ui--node-prop node "enableDate")
-                                             context surface)
+          (value (a2ui-resolve-value (a2ui--node-prop node "value")
+                                     context surface))
+          (date (not (eq (a2ui-resolve-value
+                          (a2ui--node-prop node "enableDate")
+                          context surface)
                          a2ui--false)))
-          (time (eq (a2ui-resolve-value (a2ui--node-prop node "enableTime")
-                                        context surface)
+          (time (eq (a2ui-resolve-value
+                     (a2ui--node-prop node "enableTime")
+                     context surface)
                     t))
           (date-regexp "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'")
           (time-regexp "\\`[0-9]\\{2\\}:[0-9]\\{2\\}\\'")
-          (pattern (cond ((and date time)
-                          "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\'")
-                         (time time-regexp)
-                         (date date-regexp)
-                         ;; Neither part enabled: accept either shape
-                         ;; rather than reject every value.
-                         (t "\\`\\([0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\)\\|\\([0-9]\\{2\\}:[0-9]\\{2\\}\\)\\'")))
+          (pattern
+           (cond ((and date time)
+                  "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\'")
+                 (time time-regexp)
+                 (date date-regexp)
+                 (t "\\`\\([0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\([ T][0-9]\\{2\\}:[0-9]\\{2\\}\\)?\\)\\|\\([0-9]\\{2\\}:[0-9]\\{2\\}\\)\\'")))
           (hint (cond ((and date time) "YYYY-MM-DD or YYYY-MM-DD HH:MM")
                       (time "HH:MM")
                       (date "YYYY-MM-DD")
-                      (t "YYYY-MM-DD or HH:MM"))))
-     (a2ui--insert-label node context surface)
-     (widget-create 'editable-field
-                    :value (if (stringp value) value "")
-                    :size 20
-                    :format "%v"
-                    :help-echo hint
-                    :valid-regexp pattern
-                    :error "Invalid date or time"
-                    ;; The `:notify' guard below is what rejects bad
-                    ;; input: `:valid-regexp' never fires for a field
-                    ;; that is merely edited and not activated, so RET
-                    ;; on a half-typed date leaves the model untouched
-                    ;; without any message either.
-                    :notify (lambda (widget &rest _)
-                              (let ((text (widget-value widget)))
-                                (when (string-match-p pattern text)
-                                  (a2ui--write-path path text surface)))))
-      nil)))
+                      (t "YYYY-MM-DD or HH:MM")))
+          (label (a2ui-node-string node "label" context surface))
+          (initial (if (stringp value) value "")))
+     (vui-hstack :spacing 0
+      (when label (vui-text (concat label ": ")))
+      (vui-component 'a2ui-datetime-field
+        :key (a2ui--widget-key 'value)
+        :path path
+        :pattern pattern
+        :hint hint
+        :value initial
+        :surface surface)))))
+
+(a2ui-register-component
+ "Tabs"
+ (lambda (node context surface)
+   (let* ((raw (a2ui--unwrap-raw (a2ui--node-prop node "tabs")))
+          (items
+           (when (vectorp raw)
+             (mapcar (lambda (item)
+                       (let ((title (or (a2ui--jget item "title")
+                                        (format "Tab"))))
+                         (let ((child (a2ui--jget item "child")))
+                           (when (not (stringp child))
+                             (setq child nil))
+                           (cons title child))))
+                     (append raw nil))))
+          (parent a2ui--render-node-key)
+          (render-child
+           (lambda (item)
+             (let ((a2ui--current-surface surface)
+                   (a2ui--render-node-key parent)
+                   (a2ui--render-context context))
+               (when (cdr item)
+                 (a2ui-render-child (cdr item) context))))))
+     (vui-component 'a2ui-tabs
+       :key (a2ui--widget-key 'tabs)
+       :items items
+       :render-child render-child))))
+
+(a2ui-register-component
+ "Modal"
+ (lambda (node context surface)
+   (let* ((trigger (or (a2ui-node-string node "trigger" context surface)
+                       (a2ui-node-string node "entryPointChild" context surface)))
+          (content (or (a2ui-node-string node "content" context surface)
+                       (a2ui-node-string node "contentChild" context surface)))
+          (parent a2ui--render-node-key)
+          (render-child
+           (lambda (child)
+             (let ((a2ui--current-surface surface)
+                   (a2ui--render-node-key parent)
+                   (a2ui--render-context context))
+               (when (stringp child)
+                 (a2ui-render-child child context))))))
+     (vui-component 'a2ui-modal
+       :key (a2ui--widget-key 'modal)
+       :trigger trigger
+       :content content
+       :render-child render-child))))
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here

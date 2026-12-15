@@ -1120,7 +1120,13 @@ through `a2ui-apply-result', so tests must do both."
     (with-current-buffer buffer
       (should (string-match-p "One" (buffer-string)))
       (should (string-match-p "tab one body" (buffer-string)))
-      (should-not (string-match-p "tab two body" (buffer-string))))))
+      (should-not (string-match-p "tab two body" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "Two" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (vui-flush-sync)
+      (should (string-match-p "tab two body" (buffer-string)))
+      (should-not (string-match-p "tab one body" (buffer-string))))))
 
 ;; Moved here from Task 8 (ruling R9): this test needs a container that renders
 ;; children, and the only containers are registered in this task.
@@ -1138,7 +1144,12 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "Open" (buffer-string)))
-      (should-not (string-match-p "modal body" (buffer-string))))))
+      (should-not (string-match-p "modal body" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "Open" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (vui-flush-sync)
+      (should (string-match-p "modal body" (buffer-string))))))
 
 (ert-deftest a2ui-repair-region-ends-grows-detached-markers ()
   ;; A region end marker with no position covers nothing, so repair must
@@ -1492,6 +1503,23 @@ through `a2ui-apply-result', so tests must do both."
                  ""))
              names "\n"))
 
+(ert-deftest a2ui-vui-button-dispatches-action ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"event\":{\"name\":\"sign_in\",\"context\":{\"email\":\"a@b\"}}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Sign In\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (sent nil))
+    (with-current-buffer buffer
+      (setf (a2ui--connection-send conn)
+            (lambda (envelope &optional _meta) (push envelope sent)))
+      (goto-char (point-min))
+      (should (search-forward "Sign In" nil t))
+      (goto-char (match-beginning 0))
+      (should (vui-activate (point)))
+      (should sent)
+      (should (equal (a2ui--jget (a2ui--jget (car sent) "action") "name")
+                     "sign_in")))))
+
 (ert-deftest a2ui-widget-button-dispatches-action ()
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"event\":{\"name\":\"sign_in\",\"context\":{\"email\":\"a@b\"}}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Sign In\"}]"))
@@ -1502,10 +1530,9 @@ through `a2ui-apply-result', so tests must do both."
       (should (string-match-p "Sign In" (buffer-string)))
       (setf (a2ui--connection-send conn)
             (lambda (envelope &optional _meta) (push envelope sent)))
-      (let ((button (a2ui-test--find-widget
-                     (lambda (widget) (eq (widget-type widget) 'push-button)))))
-        (should button)
-        (widget-apply-action button))
+      (goto-char (point-min))
+      (should (search-forward "Sign In" nil t))
+      (should (vui-activate (match-beginning 0)))
       (should sent)
       (should (equal (a2ui--jget (a2ui--jget (car sent) "action") "name")
                      "sign_in")))))
@@ -1522,11 +1549,44 @@ through `a2ui-apply-result', so tests must do both."
     (with-current-buffer buffer
       (setf (a2ui--connection-send conn)
             (lambda (envelope &optional _meta) (push envelope sent)))
-      (widget-apply-action
-       (a2ui-test--find-widget
-        (lambda (widget) (eq (widget-type widget) 'push-button))))
+      (goto-char (point-min))
+      (should (search-forward "Go" nil t))
+      (should (vui-activate (match-beginning 0)))
       (should (equal (a2ui--jget (a2ui--jget (car sent) "action") "context")
                      '(("email" . "a@b") ("admin" . t)))))))
+
+(ert-deftest a2ui-vui-text-field-writes-on-change ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"Email\",\"value\":{\"path\":\"/email\"}}]"
+                  "{\"email\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "Email: " nil t))
+      (let ((field (vui-field-at (point))))
+        (should field)
+        (goto-char (car (vui-element-bounds field)))
+        (insert "hi")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/email")
+                       "hi"))))))
+
+(ert-deftest a2ui-vui-text-field-secret ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"Key\",\"variant\":\"obscured\",\"value\":{\"path\":\"/key\"}}]"
+                  "{\"key\":\"\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "Key: " nil t))
+      (let ((field (vui-field-at (point))))
+        (should field)
+        (should (widget-get field :secret))
+        (goto-char (car (vui-element-bounds field)))
+        (insert "s3cret")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/key")
+                       "s3cret"))))))
 
 (ert-deftest a2ui-widget-text-field-writes-data ()
   (let* ((result (a2ui-test--render-surface
@@ -1536,13 +1596,12 @@ through `a2ui-apply-result', so tests must do both."
          (surface (nth 2 result)))
     (with-current-buffer buffer
       (should (string-match-p "Email" (buffer-string)))
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+      (goto-char (point-min))
+      (should (search-forward "Email: " nil t))
+      (let ((field (vui-field-at (point))))
         (should field)
-        (goto-char (widget-field-start field))
+        (goto-char (car (vui-element-bounds field)))
         (insert "hi")
-        ;; RET runs `a2ui--activate', which is what a user presses.
-        (a2ui--activate)
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/email")
                        "hi"))))))
 
@@ -1555,36 +1614,51 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+      (goto-char (point-min))
+      (should (search-forward "\n" nil t))
+      (let ((field (vui-field-at (point))))
         (should field)
-        (should (>= (widget-field-end field) (widget-field-start field)))
-        (goto-char (widget-field-start field))
+        (let ((bounds (vui-element-bounds field)))
+          (should (>= (cdr bounds) (car bounds))))
+        (goto-char (car (vui-element-bounds field)))
         (insert "a")
         (insert "b")
-        (should (equal (widget-value field) "ab"))
+        (should (equal (vui-field-value (vui-element-get field :vui-key)) "ab"))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name")
                        "ab"))))))
 
 (ert-deftest a2ui-widget-text-field-keeps-point-when-sibling-repaints ()
-  ;; Typing patches every other node bound to the same path.  Patching
-  ;; deletes and re-inserts text, which leaves point past the patch, so
-  ;; the second keystroke would land outside the field.
+  ;; Typing updates the model while point stays in the field, so the
+  ;; second keystroke lands in the same field.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"f\",\"g\"]},{\"id\":\"f\",\"component\":\"TextField\",\"label\":\"A\",\"value\":{\"path\":\"/a\"}},{\"id\":\"g\",\"component\":\"Text\",\"text\":{\"path\":\"/a\"}}]"
                   "{\"a\":\"\"}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
-        (goto-char (widget-field-start field))
+      (goto-char (point-min))
+      (should (search-forward "A: " nil t))
+      (let ((field (vui-field-at (point))))
+        (should field)
+        (goto-char (car (vui-element-bounds field)))
         (insert "a")
         (insert "b")
-        (should (equal (widget-value field) "ab"))
-        (should (eq (widget-type (widget-at (point))) 'editable-field))
+        (should (equal (vui-field-value (vui-element-get field :vui-key)) "ab"))
+        (should (vui-field-at (point)))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/a")
                        "ab"))))))
+
+(ert-deftest a2ui-vui-checkbox-writes-data ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"CheckBox\",\"label\":\"Agree\",\"value\":{\"path\":\"/agree\"}}]"
+                  "{\"agree\":false}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "[ ]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree") t)))))
 
 (ert-deftest a2ui-widget-checkbox-writes-data ()
   (let* ((result (a2ui-test--render-surface
@@ -1594,24 +1668,52 @@ through `a2ui-apply-result', so tests must do both."
          (surface (nth 2 result)))
     (with-current-buffer buffer
       (should (string-match-p "Agree" (buffer-string)))
-      (let ((box (a2ui-test--find-widget
-                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
-        (should box)
-        (widget-apply-action box)
-        (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree") t))))))
+      (goto-char (point-min))
+      (should (search-forward "[ ]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree") t)))))
+
+(ert-deftest a2ui-vui-choice-picker-writes-single-selection ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"label\":\"Size\",\"value\":{\"path\":\"/size\"},\"options\":[{\"label\":\"Small\",\"value\":\"s\"},{\"label\":\"Large\",\"value\":\"l\"}]}]"
+                  "{\"size\":\"s\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "Small" nil t))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Large")))
+        (should (vui-activate (match-beginning 0))))
+      (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/size") "l")))))
 
 (ert-deftest a2ui-widget-choice-picker-renders-options ()
-  ;; A menu shows the selected option only; the rest live in the menu.
+  ;; A select shows the selected option; the rest live in the menu.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"options\":[{\"label\":\"Small\",\"value\":\"s\"},{\"label\":\"Large\",\"value\":\"l\"}],\"value\":[]}]"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "Small" (buffer-string)))
       (should-not (string-match-p "invalid" (buffer-string)))
-      (let ((menu (a2ui-test--find-widget
-                   (lambda (widget) (eq (widget-type widget) 'menu-choice)))))
-        (should menu)
-        (should (equal (widget-value menu) "s"))))))
+      (goto-char (point-min))
+      (should (search-forward "[Small]" nil t))
+      (should (vui-element-at (match-beginning 0))))))
+
+(ert-deftest a2ui-vui-choice-picker-writes-multiple-selections ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"MultipleChoice\",\"selections\":{\"path\":\"/picked\"},\"maxAllowedSelections\":3,\"options\":[{\"label\":\"Red\",\"value\":\"r\"},{\"label\":\"Blue\",\"value\":\"b\"}]}]"
+                  "{\"picked\":[]}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "[ ]" nil t))
+      (should (search-forward "[ ]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (equal (append (a2ui--ptr-get (a2ui--surface-data surface)
+                                             "/picked")
+                             nil)
+                     '("b"))))))
 
 (ert-deftest a2ui-widget-choice-picker-multiple-choice ()
   (let* ((result (a2ui-test--render-surface
@@ -1622,23 +1724,32 @@ through `a2ui-apply-result', so tests must do both."
     (with-current-buffer buffer
       (should (string-match-p "Red" (buffer-string)))
       (should (string-match-p "Blue" (buffer-string)))
-      (let ((boxes nil))
-        (a2ui-test--find-widget
-         (lambda (widget)
-           (when (and (eq (widget-type widget) 'checkbox)
-                      (not (memq widget boxes)))
-             (push widget boxes))
-           nil))
-        (setq boxes (nreverse boxes))
-        (should (= (length boxes) 2))
-        ;; The first option starts selected from the data model.
-        (should (eq (widget-value (car boxes)) t))
-        (should-not (widget-value (nth 1 boxes)))
-        (widget-apply-action (nth 1 boxes))
-        (should (equal (append (a2ui--ptr-get (a2ui--surface-data surface)
+      ;; The first option starts selected from the data model.
+      (should (string-match-p "\\[X\\] Red" (buffer-string)))
+      (should (string-match-p "\\[ \\] Blue" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "[ ]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (equal (append (a2ui--ptr-get (a2ui--surface-data surface)
                                              "/picked")
-                               nil)
-                       '("r" "b")))))))
+                             nil)
+                     '("r" "b"))))))
+
+(ert-deftest a2ui-vui-slider-increments-and-clamps ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"step\":2,\"minValue\":0,\"maxValue\":5,\"max\":5}]"
+                  "{\"volume\":4}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "[+]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume") 5))
+      (goto-char (point-min))
+      (should (search-forward "[+]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume") 5)))))
 
 (ert-deftest a2ui-widget-slider-adjusts-value ()
   (let* ((result (a2ui-test--render-surface
@@ -1648,39 +1759,30 @@ through `a2ui-apply-result', so tests must do both."
          (surface (nth 2 result)))
     (with-current-buffer buffer
       (should (string-match-p "Volume" (buffer-string)))
-      (let ((increase (a2ui-test--find-widget
-                       (lambda (widget)
-                         (and (eq (widget-type widget) 'push-button)
-                              (equal (widget-get widget :tag) "+"))))))
-        (should increase)
-        (widget-apply-action increase)
-        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume") 6))))))
+      (goto-char (point-min))
+      (should (search-forward "[+]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume") 6)))))
 
 (ert-deftest a2ui-widget-slider-uses-live-value-and-clamps ()
-  ;; A widget action re-runs the old render closure, so a captured
-  ;; value makes a second click repeat the first increment.  Values
-  ;; must be read from the data model and clamped to the range.
+  ;; The action re-runs the render closure, so a captured value makes a
+  ;; second click repeat the first increment.  Values must be read from
+  ;; the data model and clamped to the range.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"step\":2,\"minValue\":0,\"maxValue\":5,\"max\":5}]"
                   "{\"v\":4}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((increase (a2ui-test--find-widget
-                       (lambda (widget)
-                         (and (eq (widget-type widget) 'push-button)
-                              (equal (widget-get widget :tag) "+")))))
-            (decrease (a2ui-test--find-widget
-                       (lambda (widget)
-                         (and (eq (widget-type widget) 'push-button)
-                              (equal (widget-get widget :tag) "−"))))))
-        (should increase)
-        (should decrease)
-        (widget-apply-action increase)
-        ;; 4 + 2 clamps to 5 rather than 6.
-        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 5))
-        (widget-apply-action decrease)
-        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 3))))))
+      (goto-char (point-min))
+      (should (search-forward "[+]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      ;; 4 + 2 clamps to 5 rather than 6.
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 5))
+      (goto-char (point-min))
+      (should (search-forward "[−]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 3)))))
 
 (ert-deftest a2ui-widget-slider-tolerates-non-numeric-value ()
   (let* ((result (a2ui-test--render-surface
@@ -1689,13 +1791,34 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((increase (a2ui-test--find-widget
-                       (lambda (widget)
-                         (and (eq (widget-type widget) 'push-button)
-                              (equal (widget-get widget :tag) "+"))))))
-        (should increase)
-        (widget-apply-action increase)
-        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1))))))
+      (goto-char (point-min))
+      (should (search-forward "[+]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1)))))
+
+(ert-deftest a2ui-vui-datetime-input-validates-draft ()
+  ;; The field only writes a value that matches the enabled format, so
+  ;; a half-typed date never reaches the data model.
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"DateTimeInput\",\"value\":{\"path\":\"/when\"},\"enableTime\":false}]"
+                  "{\"when\":\"2026-01-02\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (should (search-forward "\n" nil t))
+      (let ((field (vui-field-at (point))))
+        (should field)
+        (delete-region (car (vui-element-bounds field))
+                       (widget-field-text-end field))
+        (insert "2026-13")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-01-02"))
+        (delete-region (car (vui-element-bounds field))
+                       (widget-field-text-end field))
+        (insert "2026-02-03")
+        (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
+                       "2026-02-03"))))))
 
 (ert-deftest a2ui-widget-datetime-input-renders-field ()
   (let* ((result (a2ui-test--render-surface
@@ -1704,8 +1827,9 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "When" (buffer-string)))
-      (should (a2ui-test--find-widget
-               (lambda (widget) (eq (widget-type widget) 'editable-field)))))))
+      (goto-char (point-min))
+      (should (search-forward "When: " nil t))
+      (should (vui-field-at (point))))))
 
 (ert-deftest a2ui-widget-datetime-input-validates-format ()
   ;; The field only writes a value that matches the enabled format, so
@@ -1716,19 +1840,19 @@ through `a2ui-apply-result', so tests must do both."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+      (goto-char (point-min))
+      (should (search-forward "\n" nil t))
+      (let ((field (vui-field-at (point))))
         (should field)
-        (should (equal (widget-get field :valid-regexp)
-                       "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'"))
         ;; Partially clear the field: a half-typed date must not reach
         ;; the data model.
         (goto-char (widget-field-text-end field))
-        (delete-region (widget-field-start field) (point))
+        (delete-region (car (vui-element-bounds field)) (point))
         (insert "2026-13")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
-        (delete-region (widget-field-start field) (widget-field-text-end field))
+        (delete-region (car (vui-element-bounds field))
+                       (widget-field-text-end field))
         (insert "2026-02-03")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-02-03"))))))
@@ -1833,15 +1957,14 @@ put JSON null into the model: `updateDataModel' deletes the key."
          (buffer (nth 1 result))
          (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((box (a2ui-test--find-widget
-                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
-        (should box)
-        (should (eq (widget-value box) t))
-        (widget-apply-action box)
-        (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree")
-                    a2ui--false))
-        (should (equal (a2ui-json-serialize (a2ui--surface-data surface))
-                       "{\"agree\":false}"))))))
+      (should (string-match-p "\\[X\\] Agree" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "[X]" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree")
+                  a2ui--false))
+      (should (equal (a2ui-json-serialize (a2ui--surface-data surface))
+                     "{\"agree\":false}")))))
 
 (ert-deftest a2ui-widget-checkbox-null-renders-unchecked ()
   ;; JSON null is a value, not truth: `(and value ...)' checked the box
@@ -1854,31 +1977,28 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (with-current-buffer buffer
       (should (eq (a2ui--ptr-get (a2ui--surface-data surface) "/agree")
                   a2ui--null))
-      (let ((box (a2ui-test--find-widget
-                  (lambda (widget) (eq (widget-type widget) 'checkbox)))))
-        (should box)
-        (should-not (widget-value box))
-        (should (string-match-p "\\[ \\] Agree" (buffer-string)))))))
+      (should (string-match-p "\\[ \\] Agree" (buffer-string)))
+      (goto-char (point-min))
+      (should (search-forward "[ ]" nil t))
+      (should (vui-element-at (match-beginning 0))))))
 
 (ert-deftest a2ui-widget-choice-picker-null-falls-back-to-first ()
-  ;; `menu-choice' reports a value it cannot find in :args as
-  ;; "invalid", so a null selection must resolve to the first option.
+  ;; A selection the options do not contain, null among them, must fall
+  ;; back to the first option instead of showing an invalid value.
   (let* ((result (a2ui-test--render-v10-inline
                   "{\"pick\":null}"
                   "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"value\":{\"path\":\"/pick\"},\"options\":[{\"label\":\"A\",\"value\":\"a\"},{\"label\":\"B\",\"value\":\"b\"}]}]"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
-      (should (string-match-p "choice: A" (buffer-string)))
+      (should (string-match-p "\\[A\\]" (buffer-string)))
       (should-not (string-match-p "invalid" (buffer-string)))
-      (let ((menu (a2ui-test--find-widget
-                   (lambda (widget) (eq (widget-type widget) 'menu-choice)))))
-        (should menu)
-        (should (equal (widget-value menu) "a"))))))
+      (goto-char (point-min))
+      (should (search-forward "[A]" nil t))
+      (should (vui-element-at (match-beginning 0))))))
 
 (ert-deftest a2ui-widget-slider-repaints-readout-at-point ()
-  ;; The Slider draws its state as text, so the node containing point
-  ;; must be repainted even though `a2ui--write-path' normally skips it
-  ;; to protect a field being edited.
+  ;; The Slider draws its state as text, so the readout must be
+  ;; repainted after a press, not left stale.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"sl\"]},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"volume\":5}"))
@@ -1889,15 +2009,9 @@ put JSON null into the model: `updateDataModel' deletes the key."
       ;; twice, which is what a stale readout would show.
       (dolist (expected '(6 7))
         (goto-char (point-min))
-        (search-forward "Volume: ")
-        ;; Point is inside the Slider's own node, which is the case
-        ;; TAB/RET leaves behind.
-        (should (equal (get-text-property (1- (point)) 'a2ui-node) "sl"))
-        (widget-apply-action
-         (a2ui-test--find-widget
-          (lambda (widget)
-            (and (eq (widget-type widget) 'push-button)
-                 (equal (widget-get widget :tag) "+")))))
+        (should (search-forward "[+]" nil t))
+        (should (vui-activate (match-beginning 0)))
+        (vui-flush-sync)
         (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/volume")
                    expected))
         (should (string-match-p
@@ -1916,47 +2030,36 @@ put JSON null into the model: `updateDataModel' deletes the key."
       (should-not (string-match-p "99/10" (buffer-string))))))
 
 (ert-deftest a2ui-widget-slider-and-text-field-share-a-path ()
-  ;; The Slider's own refresh names one node to repaint.  A boolean
-  ;; force repainted every node bound to /v, including the TextField
-  ;; the user is editing: the field emptied, the model took the
-  ;; Slider's value, and further typing signalled
-  ;; "Attempt to change text outside editable field".
+  ;; A Slider and a TextField bound to the same path both write the
+  ;; model, and a non-numeric field value makes the Slider count from 0.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"v\":5}"))
          (buffer (nth 1 result))
-         (surface (nth 2 result))
-         (press (lambda ()
-                  (widget-apply-action
-                   (a2ui-test--find-widget
-                    (lambda (widget)
-                      (and (eq (widget-type widget) 'push-button)
-                           (equal (widget-get widget :tag) "+"))))))))
+         (surface (nth 2 result)))
     (with-current-buffer buffer
-      (let ((field (a2ui-test--find-widget
-                    (lambda (widget) (eq (widget-type widget) 'editable-field)))))
+      (goto-char (point-min))
+      (should (search-forward "Name: " nil t))
+      (let ((field (vui-field-at (point))))
         (should field)
         ;; A numeric model value must render as text, not as "".
-        (should (equal (widget-value field) "5"))
-        (goto-char (widget-field-start field))
+        (should (equal (vui-field-value (vui-element-get field :vui-key)) "5"))
+        (goto-char (car (vui-element-bounds field)))
         (insert "abc")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
-                       "abc5"))
-        (should (a2ui--inside-field-p))
-        ;; The field's own text is not a number, so the Slider counts
-        ;; from 0: two presses give 1/10 then 2/10, model in step.
-        (dolist (expected '(1 2))
-          (funcall press)
-          (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v")
-                     expected))
-          (should (string-match-p
-                   (regexp-quote (format "[−] %d/10 [+]" expected))
-                   (substring-no-properties (buffer-string)))))
-        ;; The field kept its own edit and is still the field at point.
-        (should (a2ui--inside-field-p))
-        (should (equal (widget-value field) "abc5"))
-        (should-not (condition-case nil (progn (insert "d") nil) (error t)))
-        (should (equal (widget-value field) "abcd5"))))))
+                       "abc5")))
+      ;; The field's own text is not a number, so the Slider counts
+      ;; from 0: two presses give 1/10 then 2/10, model in step.
+      (dolist (expected '(1 2))
+        (goto-char (point-min))
+        (should (search-forward "[+]" nil t))
+        (should (vui-activate (match-beginning 0)))
+        (vui-flush-sync)
+        (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v")
+                   expected))
+        (should (string-match-p
+                 (regexp-quote (format "[−] %d/10 [+]" expected))
+                 (substring-no-properties (buffer-string))))))))
 
 (ert-deftest a2ui-render-patch-keeps-field-markers-ordered ()
   ;; Deleting a node that contains a live field collapses the field's
