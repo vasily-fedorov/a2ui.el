@@ -702,13 +702,10 @@ returns nil for static children."
   (components (make-hash-table :test #'equal))
   (root nil)
   (data nil)
-  (regions (make-hash-table :test #'equal))
-  (instance-parents (make-hash-table :test #'equal))
   (templates (make-hash-table :test #'equal))
   (rendered (make-hash-table :test #'equal))
   (validation-errors (make-hash-table :test #'equal))
   (pending nil)
-  (section nil)
   (generation 0)
   (revision 0))
 
@@ -843,8 +840,7 @@ Return the new revision."
 
 (defun a2ui--surface-set-components (surface components version)
   "Merge COMPONENTS of VERSION into SURFACE.
-Return the ids whose type or properties changed, so the caller can
-patch only those regions."
+Return the ids whose type or properties changed."
   (let ((before (a2ui--surface-sample surface))
         (changed nil))
     (dolist (raw (append components nil))
@@ -929,21 +925,11 @@ CONNECTION is the connection the PAYLOAD arrived on."
           :data-changed changed
           :paths (mapcar #'cadr ops))))
 
-(declare-function a2ui--widget-state-forget "a2ui-widgets" (buffer surface-id))
-
 (defun a2ui--handle-delete-surface (connection payload)
   "Handle deleteSurface PAYLOAD on CONNECTION.
-Widget state is pruned here, at the one place a surface is deleted,
-so a surface recreated with the same id starts clean."
-  (let ((id (a2ui--jget payload "surfaceId"))
-        (buffer (a2ui--connection-buffer connection)))
-    ;; `a2ui--widget-state' lives in a2ui-widgets.el, which loads after
-    ;; this file; only widgets write state, so a client that never
-    ;; loaded it has nothing to prune.
-    (when (and buffer (buffer-live-p buffer)
-               (fboundp 'a2ui--widget-state-forget))
-      (with-current-buffer buffer
-        (a2ui--widget-state-forget buffer id)))
+Recreating a surface with the same id gets a new generation, so old
+component state is not reused."
+  (let ((id (a2ui--jget payload "surfaceId")))
     (remhash id (a2ui--connection-surfaces connection))
     (setf (a2ui--connection-surface-order connection)
           (seq-remove (lambda (each) (equal each id))
@@ -1171,18 +1157,18 @@ matches every binding, which is what a whole-model update means."
   "Return the instance keys of SURFACE whose bindings answer POINTER.
 A key is (COMPONENT-ID CONTEXT CONTAINER-KEY) and a relative binding
 is resolved against CONTEXT, so the `name' binding of the instance at
-`/items/1' answers a change at `/items/1/name'.  A component with no
-recorded instance answers as its static key from `a2ui--instance-key',
-so a surface that was never rendered still names its matches.  The
-result is ordered by region start, then by the full key for equal or
-missing starts."
-  (let ((regions (a2ui--surface-regions surface))
-        (components (a2ui--surface-components surface))
-        (rendered (make-hash-table :test #'equal))
+`/items/1' answers a change at `/items/1/name'.  Rendered instances
+come from `a2ui--surface-rendered'; a component with no recorded
+instance answers as its static key from `a2ui--instance-key', so a
+surface that was never rendered still names its matches.  The result
+is sorted by the printed key for deterministic order."
+  (let ((components (a2ui--surface-components surface))
+        (rendered (a2ui--surface-rendered surface))
+        (rendered-ids (make-hash-table :test #'equal))
         (matched nil))
     (maphash
-     (lambda (key region)
-       (puthash (car key) t rendered)
+     (lambda (key _value)
+       (puthash (car key) t rendered-ids)
        (let ((bindings
               (a2ui--collect-bindings
                (a2ui--node-props (gethash (car key) components))
@@ -1190,32 +1176,20 @@ missing starts."
          (when (seq-some (lambda (binding)
                            (a2ui--binding-matches-p pointer (car binding)))
                          bindings)
-           (push (cons key (marker-position (car region))) matched))))
-     regions)
+           (push key matched))))
+     rendered)
     (maphash
      (lambda (id node)
-       (unless (gethash id rendered)
+       (unless (gethash id rendered-ids)
          (let ((bindings (a2ui--collect-bindings (a2ui--node-props node) nil nil)))
            (when (seq-some (lambda (binding)
                              (a2ui--binding-matches-p pointer (car binding)))
                            bindings)
-             (push (cons (a2ui--instance-key id) nil) matched)))))
+             (push (a2ui--instance-key id) matched)))))
      components)
-    (mapcar
-     #'car
-     (sort matched
-           (lambda (a b)
-             (let ((sa (cdr a))
-                   (sb (cdr b)))
-               (cond ((and sa sb)
-                      (or (< sa sb)
-                          (and (= sa sb)
-                               (string< (format "%S" (car a))
-                                        (format "%S" (car b))))))
-                     (sa t)
-                     (sb nil)
-                     (t (string< (format "%S" (car a))
-                                 (format "%S" (car b)))))))))))
+    (sort (seq-uniq matched)
+          (lambda (a b)
+            (string< (format "%S" a) (format "%S" b))))))
 
 (defun a2ui-bindings-referencing (surface pointer)
   "Return component ids of SURFACE whose properties bind to POINTER.

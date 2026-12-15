@@ -284,18 +284,6 @@ skipped instead of signalled."
             (setq position next))))
       (buffer-substring (point-min) (point-max)))))
 
-(defun a2ui--insert-code-line (line)
-  "Insert code LINE as chrome, keeping the face of every run.
-Runs without a font-lock face default to `a2ui-code'."
-  (let ((position 0)
-        (length (length line)))
-    (while (< position length)
-      (let* ((next (next-single-property-change position 'face line length))
-             (face (or (get-text-property position 'face line) 'a2ui-code)))
-        (a2ui--insert-chrome (substring-no-properties line position next)
-                             'face face)
-        (setq position next)))))
-
 (a2ui-register-component
  "CodeBlock"
  (lambda (node context surface)
@@ -544,7 +532,8 @@ CONTEXT and SURFACE resolve the bindings."
                            resolved
                          (cdr (car options)))))
          (vui-hstack :spacing 0
-          (when label (vui-text (concat label ": ")))
+          (when (and label (not (string-empty-p label)))
+            (vui-text (concat label ": ")))
           (vui-select
            :key (a2ui--widget-key 'value)
            :value current
@@ -626,7 +615,8 @@ CONTEXT and SURFACE resolve the bindings."
           (label (a2ui-node-string node "label" context surface))
           (initial (if (stringp value) value "")))
      (vui-hstack :spacing 0
-      (when label (vui-text (concat label ": ")))
+      (when (and label (not (string-empty-p label)))
+        (vui-text (concat label ": ")))
       (vui-component 'a2ui-datetime-field
         :key (a2ui--widget-key 'value)
         :path path
@@ -638,21 +628,29 @@ CONTEXT and SURFACE resolve the bindings."
 (a2ui-register-component
  "Tabs"
  (lambda (node context surface)
-   (let* ((raw (a2ui--unwrap-raw (a2ui--node-prop node "tabs")))
+   (let* ((raw (a2ui--unwrap-raw
+                (or (a2ui--node-prop node "tabs")
+                    (a2ui--node-prop node "tabItems"))))
           (items
            (when (vectorp raw)
-             (mapcar (lambda (item)
-                       (let ((title (or (a2ui--jget item "title")
-                                        (format "Tab"))))
-                         (let ((child (a2ui--jget item "child")))
-                           (when (not (stringp child))
-                             (setq child nil))
-                           (cons title child))))
-                     (append raw nil))))
+             (cl-loop
+              for item in (append raw nil)
+              for position from 0
+              collect
+              (let* ((raw-title (a2ui--jget item "title"))
+                     (title (if (and (stringp raw-title)
+                                     (not (string-empty-p raw-title)))
+                                raw-title
+                              (format "Tab %d" (1+ position))))
+                     (child (a2ui--jget item "child")))
+                (when (not (stringp child))
+                  (setq child nil))
+                (cons title child)))))
           (parent a2ui--render-node-key)
           (render-child
            (lambda (item)
              (let ((a2ui--current-surface surface)
+                   (a2ui--current-connection a2ui--current-connection)
                    (a2ui--render-node-key parent)
                    (a2ui--render-context context))
                (when (cdr item)
@@ -673,6 +671,7 @@ CONTEXT and SURFACE resolve the bindings."
           (render-child
            (lambda (child)
              (let ((a2ui--current-surface surface)
+                   (a2ui--current-connection a2ui--current-connection)
                    (a2ui--render-node-key parent)
                    (a2ui--render-context context))
                (when (stringp child)

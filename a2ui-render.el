@@ -282,7 +282,7 @@ CONTEXT-PATH is the iterator path of the instance."
   (when (a2ui--surface-p surface)
     (a2ui--surface-touch surface)
     (a2ui--request-redraw surface)
-    (when (and a2ui--render-synchronously (fboundp 'vui-flush-sync))
+    (when a2ui--render-synchronously
       (vui-flush-sync))))
 
 (defun a2ui-render-connection (connection)
