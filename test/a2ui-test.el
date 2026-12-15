@@ -695,7 +695,9 @@
       (progn
         (a2ui-register-component
          "Probe" (lambda (node _context _surface)
-                   (insert "probe:" (a2ui-resolve-value (a2ui--node-prop node "label")))))
+                   (vui-text (format "probe:%s"
+                                     (a2ui-node-string
+                                      node "label" _context _surface)))))
         (let ((buffer (a2ui-test--rendered
                        '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                          "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\",\"label\":\"hello\"}]}}"
@@ -720,7 +722,7 @@
   (unwind-protect
       (progn
         (a2ui-register-component
-         "Probe" (lambda (_node _context _surface) (insert "text")))
+         "Probe" (lambda (_node _context _surface) (vui-text "text")))
         (let ((buffer (a2ui-test--rendered
                        '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                          "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Probe\"}]}}"))))
@@ -738,8 +740,9 @@
       (progn
         (a2ui-register-component
          "Probe" (lambda (node _context _surface)
-                   (insert "probe:"
-                           (a2ui-resolve-value (a2ui--node-prop node "label")))))
+                   (vui-text (format "probe:%s"
+                                     (a2ui-node-string
+                                      node "label" _context _surface)))))
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
           (dolist (message
@@ -766,13 +769,16 @@
         ;; unregistering it would delete the real renderer for later
         ;; tests in the suite.
         (a2ui-register-component
-         "TestContainer" (lambda (node context surface)
-                           (insert "col:")
-                           (a2ui--render-children node "children" surface context)))
+         "TestContainer" (lambda (node context _surface)
+                           (apply #'vui-vstack
+                                  (vui-text "col:")
+                                  (a2ui-render-children
+                                   node "children" context))))
         (a2ui-register-component
          "Probe" (lambda (node _context _surface)
-                   (insert "probe:"
-                           (a2ui-resolve-value (a2ui--node-prop node "label")))))
+                   (vui-text (format "probe:%s"
+                                     (a2ui-node-string
+                                      node "label" _context _surface)))))
         (let ((buffer (a2ui-test--rendered
                        '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                          "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"TestContainer\",\"children\":[\"c1\",\"c2\"]},{\"id\":\"c1\",\"component\":\"Probe\",\"label\":\"a\"},{\"id\":\"c2\",\"component\":\"Probe\",\"label\":\"b\"}]}}"))))
@@ -797,15 +803,15 @@
   (unwind-protect
       (progn
         (a2ui-register-component
-         "TestBox" (lambda (node _context surface)
-                     (a2ui--render-children node "children" surface nil)))
+         "TestBox" (lambda (node _context _surface)
+                     (apply #'vui-vstack
+                            (a2ui-render-children node "children" _context))))
         (a2ui-register-component
          "Field" (lambda (node _context _surface)
-                   (let ((value (or (a2ui-resolve-value
-                                     (a2ui--node-prop node "value"))
+                   (let ((value (or (a2ui-node-string
+                                     node "value" _context _surface)
                                     "")))
-                     (insert "field:")
-                     (widget-create 'editable-field :value (format "%s" value)))))
+                     (vui-text (format "field:%s" value)))))
         (let* ((conn (a2ui-test--conn))
                (buffer (a2ui--buffer-create conn)))
           (dolist (message
@@ -839,14 +845,15 @@ through `a2ui-apply-result', so tests must do both."
                       connection (a2ui-json-parse message))))
 
 (defun a2ui-test--register-probes ()
-  "Register a leaf and a container used by patching tests."
+  "Register leaf and container probes returning vnodes."
   (a2ui-register-component
    "Probe" (lambda (node _context _surface)
-             (insert "probe:" (format "%s" (a2ui-resolve-value
-                                            (a2ui--node-prop node "label"))))))
+             (vui-text (format "probe:%s"
+                               (a2ui-node-string node "label" _context _surface)))))
   (a2ui-register-component
-   "TestColumn" (lambda (node _context surface)
-                  (a2ui--render-children node "children" surface nil))))
+   "TestColumn" (lambda (node _context _surface)
+                  (apply #'vui-vstack
+                         (a2ui-render-children node "children" _context)))))
 
 (ert-deftest a2ui-patch-only-dirty-region ()
   (unwind-protect
@@ -1008,7 +1015,7 @@ through `a2ui-apply-result', so tests must do both."
 (a2ui-register-component
  "TestText"
  (lambda (node context surface)
-   (a2ui--insert-chrome (or (a2ui--string node "text" context surface) ""))))
+   (vui-text (or (a2ui-node-string node "text" context surface) ""))))
 
 (defun a2ui-test--render-surface (components-json &optional data-json)
   "Render a surface with COMPONENTS-JSON and optional DATA-JSON."
@@ -1025,6 +1032,43 @@ through `a2ui-apply-result', so tests must do both."
                       (format "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":%s}}"
                               components-json))
     (list conn buffer (a2ui--surface-get conn "s"))))
+
+(ert-deftest a2ui-vui-root-and-mode ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"hello\"}]"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (derived-mode-p 'vui-mode))
+      (should (vui-get-instance buffer))
+      (should (string-match-p "hello" (buffer-string))))))
+
+(ert-deftest a2ui-vui-renderer-returns-vnode ()
+  (unwind-protect
+      (progn
+        (a2ui-register-component
+         "VnodeProbe" (lambda (_node _context _surface)
+                        (vui-text "probe-vnode" :face 'a2ui-body)))
+        (let* ((result (a2ui-test--render-surface
+                        "[{\"id\":\"root\",\"component\":\"VnodeProbe\"}]"))
+               (buffer (nth 1 result)))
+          (with-current-buffer buffer
+            (should (string-match-p "probe-vnode" (buffer-string))))))
+    (a2ui-unregister-component "VnodeProbe")))
+
+(ert-deftest a2ui-vui-renders-updated-surface-text ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"one\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (surface (nth 2 result))
+         (start (a2ui--surface-revision surface)))
+    (with-current-buffer buffer
+      (should (string-match-p "one" (buffer-string)))
+      (a2ui-test--apply
+       conn
+       "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"two\"}]}}")
+      (should (string-match-p "two" (buffer-string)))
+      (should (> (a2ui--surface-revision surface) start)))))
 
 (ert-deftest a2ui-widget-column-and-row ()
   (let* ((result (a2ui-test--render-surface
@@ -3555,7 +3599,8 @@ The process buffers are named \" *a2ui-a2a-out*\" and
     (unwind-protect
         (progn
           (a2ui-register-component
-           "ProseProbe" (lambda (_node _context _surface) (insert "probe-body")))
+           "ProseProbe" (lambda (_node _context _surface)
+                          (vui-text "probe-body")))
           (dolist (message
                    '("{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\"}}"
                      "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"ProseProbe\"}]}}"))
@@ -4216,7 +4261,7 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
     (unwind-protect
         (progn
           (a2ui-register-component
-           "Custom" (lambda (&rest _) nil) :catalog "customcat"
+           "Custom" (lambda (&rest _) (vui-text "ok")) :catalog "customcat"
            :schema (a2ui-json-parse
                     "{\"type\":\"object\",\"required\":[\"label\"],\"properties\":{\"label\":{\"type\":\"string\"},\"note\":{\"description\":\"free text\"}}}"))
           (setq a2ui--render-synchronously t)

@@ -21,8 +21,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'widget)
-(require 'wid-edit)
+(require 'vui)
 (require 'a2ui-core)
 (require 'a2ui-render)
 
@@ -30,52 +29,6 @@
   "Native A2UI client for Emacs."
   :group 'tools
   :prefix "a2ui-")
-
-(defvar a2ui--widget-state (make-hash-table :test #'equal)
-  "Widget-local UI state, such as the active tab.
-Keyed by (BUFFER SURFACE-ID GENERATION NODE-ID KEY).  The generation
-scopes the key so a surface recreated after deleteSurface starts
-clean instead of inheriting the old widgets' state.")
-
-(defun a2ui--state-key (surface id key)
-  "Return the widget-state key for SURFACE, ID and KEY.
-The buffer scopes the key so two connections reusing a surface id
-cannot share widget state, and the surface generation scopes it
-again so the state of a deleted surface never reaches its
-replacement."
-  (list (current-buffer) (a2ui--surface-id surface)
-        (a2ui--surface-generation surface) id key))
-
-(defun a2ui--widget-state-forget (buffer surface-id)
-  "Drop widget state of SURFACE-ID, in every generation, for BUFFER.
-Called by `a2ui--handle-delete-surface'."
-  (let (doomed)
-    (maphash (lambda (key _value)
-               (when (and (eq (nth 0 key) buffer)
-                          (equal (nth 1 key) surface-id))
-                 (push key doomed)))
-             a2ui--widget-state)
-    (dolist (key doomed)
-      (remhash key a2ui--widget-state))))
-
-(defun a2ui--widget-state-prune ()
-  "Drop widget state that belongs to dead buffers."
-  (let (dead)
-    (maphash (lambda (key _value)
-               (unless (buffer-live-p (car key))
-                 (push key dead)))
-             a2ui--widget-state)
-    (dolist (key dead)
-      (remhash key a2ui--widget-state))))
-
-(defun a2ui--state (surface id key default)
-  "Return the UI state KEY of component ID in SURFACE, or DEFAULT."
-  (gethash (a2ui--state-key surface id key) a2ui--widget-state default))
-
-(defun a2ui--set-state (surface id key value)
-  "Store VALUE as the UI state KEY of component ID in SURFACE."
-  (a2ui--widget-state-prune)
-  (puthash (a2ui--state-key surface id key) value a2ui--widget-state))
 
 (defun a2ui--value (node key &optional context surface)
   "Resolve property KEY of NODE in CONTEXT against SURFACE."
@@ -106,85 +59,56 @@ of falling through to the next candidate or a placeholder."
 
 ;;;; Containers
 
-(defun a2ui--render-inline-children (node prop surface context)
-  "Render the children of NODE stored under PROP on one line.
-SURFACE is the surface being rendered and CONTEXT is the iterator
-context the bindings resolve against.  Understands both an id list
-and a list template, which is what a horizontal Row or List needs;
-the template instances are rendered with their own iterator path so
-relative bindings resolve."
-  (let ((ids (a2ui--child-ids node prop))
-        (template (a2ui--child-template node prop))
-        (first t))
-    (cond
-     (ids
-      (dolist (id ids)
-        (unless first (insert "  "))
-        (setq first nil)
-        (a2ui-render-child id context t)))
-     (template
-      (let* ((child-id (car template))
-             (pointer (cdr template))
-             (resolved (a2ui--resolve-path pointer context))
-             (list (a2ui--ptr-get (a2ui--surface-data surface) resolved)))
-        (when a2ui--current-instance
-          (puthash a2ui--current-instance resolved
-                   (a2ui--surface-templates surface)))
-        (if (vectorp list)
-            (dotimes (index (length list))
-              (unless first (insert "  "))
-              (setq first nil)
-              ;; RESOLVED may be nil when the template carries no path,
-              ;; and `(format "%s/%d" nil 0)' is the literal "nil/0",
-              ;; which resolves nowhere; the empty string yields "/0".
-              (a2ui-render-child child-id
-                                 (concat (or resolved "") "/"
-                                         (number-to-string index))
-                                 t))
-          (a2ui--insert-chrome "  (empty list)")))))))
+(defun a2ui--text-vnode (text face)
+  "Return a vnode for TEXT with FACE, honoring a Markdown heading."
+  (if (and (stringp text)
+           (string-match "\\`\\(#\\{1,6\\}\\)[ \t]+\\(.+\\)\\'" text))
+      (let* ((level (min 5 (length (match-string 1 text))))
+             (body (match-string 2 text)))
+        (vui-text body :face (cdr (assoc level a2ui--heading-faces))))
+    (vui-text (or text "") :face face)))
 
 (a2ui-register-component
  "Column"
  (lambda (node context surface)
-   (let ((a2ui--current-indent (+ a2ui--current-indent a2ui-indent-step)))
-     (a2ui--render-children node "children" surface context))))
+   (apply #'vui-vstack :indent a2ui-indent-step
+          (a2ui-render-children node "children" context))))
 
 (a2ui-register-component
  "Row"
  (lambda (node context surface)
-   (a2ui--render-inline-children node "children" surface context)))
+   (apply #'vui-hstack :spacing 2
+          (a2ui-render-children node "children" context))))
 
 (a2ui-register-component
  "Card"
  (lambda (node context surface)
-   (let* ((width (max 20 (- (window-body-width) a2ui--current-indent 4)))
-          (child (a2ui--string node "child" context surface)))
-     (a2ui--insert-chrome (concat "╭" (make-string width ?─) "╮")
-                          'face 'a2ui-card-border)
-     (a2ui--newline-indent)
-     (a2ui--insert-chrome "│ " 'face 'a2ui-card-border)
-     (when child
-       (let ((a2ui--current-indent (+ a2ui--current-indent a2ui-indent-step)))
-         (a2ui--render-node a2ui--current-connection surface child context)))
-     (a2ui--newline-indent)
-     (a2ui--insert-chrome (concat "╰" (make-string width ?─) "╯")
-                          'face 'a2ui-card-border))))
+   (let* ((width (max 20 (- (window-body-width) 4)))
+          (child (a2ui-node-string node "child" context surface))
+          (inner (if child (a2ui-render-child child context) nil)))
+     (vui-vstack
+      (vui-text (concat "╭" (make-string width ?─) "╮")
+                :face 'a2ui-card-border)
+      (vui-vstack :indent a2ui-indent-step inner)
+      (vui-text (concat "╰" (make-string width ?─) "╯")
+                :face 'a2ui-card-border)))))
 
 (a2ui-register-component
  "Divider"
  (lambda (_node _context _surface)
-   (a2ui--insert-chrome
-    (make-string (max 10 (- (window-body-width) a2ui--current-indent)) ?─)
-    'face 'a2ui-muted)))
+   (vui-text (make-string (max 10 (window-body-width)) ?─)
+             :face 'a2ui-muted)))
 
 (a2ui-register-component
  "List"
  (lambda (node context surface)
-   (let ((direction (or (a2ui--string node "direction" context surface)
+   (let ((direction (or (a2ui-node-string node "direction" context surface)
                         "vertical")))
      (if (equal direction "horizontal")
-         (a2ui--render-inline-children node "children" surface context)
-       (a2ui--render-children node "children" surface context)))))
+         (apply #'vui-hstack :spacing 2
+                (a2ui-render-children node "children" context))
+       (apply #'vui-vstack :indent a2ui-indent-step
+              (a2ui-render-children node "children" context))))))
 
 (a2ui-register-component
  "Tabs"
@@ -256,64 +180,55 @@ relative bindings resolve."
     ("caption" . a2ui-caption) ("code" . a2ui-code) ("body" . a2ui-body))
   "Face per A2UI text variant or usage hint.")
 
-(defun a2ui--insert-text-content (text face)
-  "Insert TEXT with FACE.
-A leading Markdown heading marker wins over FACE, because agents
-routinely emit \"### Title\" without setting a variant."
-  (if (and (stringp text)
-           (string-match "\\`\\(#\\{1,6\\}\\)[ \t]+\\(.+\\)\\'" text))
-      (let* ((level (min 5 (length (match-string 1 text))))
-             (body (match-string 2 text)))
-        (a2ui--insert-chrome
-         body 'face (cdr (assoc level a2ui--heading-faces))))
-    (a2ui--insert-chrome (or text "") 'face face)))
-
 (a2ui-register-component
  "Text"
  (lambda (node context surface)
-   (let* ((text (a2ui--string node "text" context surface))
-          ;; `a2ui--string' maps a JSON null to "", so an explicit
-          ;; null variant must still fall through to the v0.8 hint.
-          (hint (let ((variant (a2ui--string node "variant" context surface)))
+   (let* ((text (a2ui-node-string node "text" context surface))
+          (hint (let ((variant (a2ui-node-string node "variant" context surface)))
                   (if (and variant (not (string-empty-p variant)))
                       variant
-                    (a2ui--string node "usageHint" context surface))))
+                    (a2ui-node-string node "usageHint" context surface))))
           (face (or (cdr (assoc hint a2ui--variant-faces)) 'a2ui-body)))
-     (a2ui--insert-text-content text face))))
+     (a2ui--text-vnode text face))))
 
 (a2ui-register-component
  "Icon"
  (lambda (node context surface)
-   (a2ui--insert-chrome
-    (format "icon: %s" (or (a2ui--text node "name" context surface) "?"))
-    'face 'a2ui-muted)))
+   (vui-text (format "icon: %s"
+                     (or (a2ui--text node "name" context surface) "?"))
+             :face 'a2ui-muted)))
 
 (a2ui-register-component
  "Image"
  (lambda (node context surface)
-   (let ((url (a2ui--text node "url" context surface)))
-     (a2ui--insert-chrome
-      (format "image: %s"
-              (or (a2ui--text node "description" context surface)
-                  (a2ui--text node "alt" context surface)
-                  url
-                  "?"))
-      'face 'a2ui-muted
-      'help-echo url))))
+   (let ((url (a2ui-node-string node "url" context surface)))
+     (vui-text (format "image: %s"
+                       (or (and (a2ui-node-string node "description" context surface)
+                                (not (string-empty-p
+                                      (a2ui-node-string node "description" context surface)))
+                                (a2ui-node-string node "description" context surface))
+                           (and (a2ui-node-string node "alt" context surface)
+                                (not (string-empty-p
+                                      (a2ui-node-string node "alt" context surface)))
+                                (a2ui-node-string node "alt" context surface))
+                           (and url (not (string-empty-p url)) url)
+                           "?"))
+               :face 'a2ui-muted
+               :help-echo url))))
 
 (a2ui-register-component
  "AudioPlayer"
  (lambda (node context surface)
-   (a2ui--insert-chrome
-    (format "audio: %s" (or (a2ui--text node "url" context surface) "?"))
-    'face 'a2ui-muted)))
+   (vui-text (format "audio: %s"
+                     (or (a2ui--text node "url" context surface) "?"))
+             :face 'a2ui-muted)))
 
 (a2ui-register-component
  "Video"
  (lambda (node context surface)
-   (a2ui--insert-chrome
-    (format "video: %s" (or (a2ui--text node "url" context surface) "?"))
-    'face 'a2ui-muted)))
+   (vui-text (format "video: %s"
+                     (or (a2ui--text node "url" context surface) "?"))
+             :face 'a2ui-muted)))
 
 ;;;; Extensions catalog
 ;;
@@ -324,18 +239,16 @@ routinely emit \"### Title\" without setting a variant."
 (a2ui-register-component
  "Badge"
  (lambda (node context surface)
-   (a2ui--insert-chrome
-    (format " «%s» " (or (a2ui--text node "text" context surface) "?"))
-    'face 'a2ui-badge))
+   (vui-text (format " «%s» "
+                     (or (a2ui--text node "text" context surface) "?"))
+             :face 'a2ui-badge))
  :catalog a2ui-catalog-extensions)
 
 (defconst a2ui--progress-width 20
   "Number of cells in a rendered progress bar.")
 
 (defun a2ui--progress-state (value max)
-  "Return (FILLED . PERCENT) for VALUE out of MAX.
-MAX of zero or less yields an empty bar and 0 percent instead of a
-division error, and FILLED stays within 0..`a2ui--progress-width'."
+  "Return (FILLED . PERCENT) for VALUE out of MAX."
   (let* ((value (if (numberp value) value 0))
          (ratio (if (and (numberp max) (> max 0)) (/ (float value) max) 0))
          (clamped (max 0 (min 1 ratio))))
@@ -346,22 +259,18 @@ division error, and FILLED stays within 0..`a2ui--progress-width'."
  "Progress"
  (lambda (node context surface)
    (let* ((state (a2ui--progress-state
-                  (a2ui--value node "value" context surface)
-                  ;; A JSON null means "not supplied", so it falls back
-                  ;; to the full bar just like a missing property.  An
-                  ;; explicit 0 is kept and renders empty.
-                  (let ((max (a2ui--value node "maxValue" context surface)))
+                  (a2ui-node-value node "value" context surface)
+                  (let ((max (a2ui-node-value node "maxValue" context surface)))
                     (if (numberp max) max 100))))
           (filled (car state))
           (percent (cdr state)))
-     (a2ui--insert-chrome "[" 'face 'a2ui-muted)
-     (a2ui--insert-chrome (make-string filled ?█)
-                          'face 'a2ui-progress-filled)
-     (a2ui--insert-chrome
-      (make-string (- a2ui--progress-width filled) ?░)
-      'face 'a2ui-progress-empty)
-     (a2ui--insert-chrome "]" 'face 'a2ui-muted)
-     (a2ui--insert-chrome (format " %d%%" percent) 'face 'a2ui-muted)))
+     (vui-hstack :spacing 0
+      (vui-text "[" :face 'a2ui-muted)
+      (vui-text (make-string filled ?█) :face 'a2ui-progress-filled)
+      (vui-text (make-string (- a2ui--progress-width filled) ?░)
+                :face 'a2ui-progress-empty)
+      (vui-text "]" :face 'a2ui-muted)
+      (vui-text (format " %d%%" percent) :face 'a2ui-muted))))
  :catalog a2ui-catalog-extensions)
 
 (defun a2ui--guess-mode (language)
@@ -511,54 +420,6 @@ CONTEXT and SURFACE resolve the label binding.  A bare separator in
 front of a field reads as an empty label."
   (when-let ((label (a2ui--text node "label" context surface)))
     (a2ui--insert-chrome (concat label ": "))))
-
-(defun a2ui--node-containing-point (surface)
-  "Return the instance key of the innermost recorded node at point.
-Typed text inside an `editable-field' carries no `a2ui-node'
-property, so fall back to the recorded regions of SURFACE, which are
-keyed by instance: the smallest one holding point is the instance
-the user is working in.  A key names one item of a template, so a
-sibling's patch does not mistake it for its own."
-  (or (get-text-property (point) 'a2ui-instance)
-      (let ((best nil)
-            (best-span nil))
-        (maphash (lambda (key region)
-                   (let ((start (marker-position (car region)))
-                         (end (marker-position (cdr region))))
-                     (when (and start end (<= start (point)) (< (point) end))
-                       (when (or (null best-span) (< (- end start) best-span))
-                         (setq best key
-                               best-span (- end start))))))
-                 (a2ui--surface-regions surface))
-        best)))
-
-(defun a2ui--write-path (path value surface &optional force)
-  "Write VALUE at PATH in SURFACE and redraw bound nodes.
-The instance containing point is skipped, because a field's `:notify'
-fires on every keystroke and rebuilding the field being edited would
-destroy it.  FORCE names one instance to repaint regardless, for a
-widget whose action must refresh its own readout.  A boolean force
-would repaint every bound instance, including a field the user is
-editing, so the caller names an instance key instead; a bare
-component id is accepted too and matches every instance of it."
-  (when (and path (a2ui-set-data-value path value surface))
-    (let* ((active (a2ui--node-containing-point surface))
-           (mark (copy-marker (point))))
-      (unwind-protect
-          (dolist (key (a2ui--referencing-instances surface path))
-            ;; A FORCE that names this instance repaints it even at
-            ;; point, which is what a Slider needs; anything else
-            ;; leaves the instance being edited alone.  `(null force)'
-            ;; must not count as a match, or every keystroke would
-            ;; rebuild the field it came from.
-            (when (or (and force
-                           (or (and (stringp force) (equal (car key) force))
-                               (equal key (a2ui--instance-key force))))
-                      (not (equal key active)))
-              (a2ui--patch-node surface key)))
-        (when (marker-buffer mark)
-          (goto-char (marker-position mark)))
-        (set-marker mark nil)))))
 
 (a2ui-register-component
  "Button"
