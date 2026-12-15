@@ -585,6 +585,14 @@ never runs `a2ui-on-error-functions'."
           (a2ui--connection-log connection)))
   nil)
 
+(defun a2ui--log-frame (connection kind text)
+  "Record a wire frame of KIND on CONNECTION.
+KIND is `received' or `sent' and TEXT is the serialized frame."
+  (when (and (a2ui--connection-p connection) (stringp text))
+    (push (list (float-time) kind text)
+          (a2ui--connection-log connection)))
+  nil)
+
 (defun a2ui--connection-live-p (connection)
   "Return non-nil when CONNECTION can still receive messages."
   (and connection

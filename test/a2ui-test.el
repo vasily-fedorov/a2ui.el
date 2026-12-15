@@ -3739,7 +3739,7 @@ draws the form arrives only inside `content.a2ui_operations'."
                    "other"))))
 
 (ert-deftest a2ui-a2a-activity-snapshot-ignores-foreign-types ()
-  "An activity snapshot of another type yields nothing and logs nothing.
+  "An activity snapshot of another type yields nothing and logs no diagnostic.
 Agents emit their own activities on this stream; treating them as a
 protocol error would flood the log and the *Messages* buffer."
   (let* ((conn (a2ui-test--conn))
@@ -3749,7 +3749,35 @@ protocol error would flood the log and the *Messages* buffer."
                        "\"activityType\":\"PLAN\",\"content\":"
                        "{\"steps\":[{\"id\":\"s1\",\"status\":\"pending\"}]}}"))))
     (should-not (a2ui-a2a-event-envelopes conn event))
-    (should-not (a2ui--connection-log conn))))
+    (a2ui-a2a-handle-event conn event)
+    (let ((log (a2ui--connection-log conn)))
+      (should (= (length log) 1))
+      (should (equal (nth 1 (car log)) 'received))
+      (should-not (seq-some (lambda (entry)
+                              (memq (nth 1 entry) '(error warning)))
+                            log)))))
+
+(ert-deftest a2ui-a2a-handle-event-logs-received-frame ()
+  (let* ((conn (a2ui-test--conn))
+         (event (list :data "{\"type\":\"RUN_STARTED\",\"threadId\":\"x\"}")))
+    (a2ui-a2a-handle-event conn event)
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'received))
+      (should (equal (nth 2 entry) (plist-get event :data))))))
+
+(ert-deftest a2ui-a2a-send-text-logs-sent-frame ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-text conn "hi"))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'sent))
+      (should (equal (nth 2 entry) captured)))))
 
 (ert-deftest a2ui-a2a-send-envelope-resets-turn-dedupe ()
   "An action turn starts with an empty deduplication table.

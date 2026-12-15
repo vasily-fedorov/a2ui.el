@@ -594,6 +594,9 @@ reports it once, so a duplicate diagnostic is not wanted."
 
 (defun a2ui-a2a-handle-event (connection event)
   "Apply one SSE EVENT received by CONNECTION."
+  (let ((data (plist-get event :data)))
+    (unless (or (null data) (string-blank-p data))
+      (a2ui--log-frame connection 'received data)))
   (let ((result (a2ui--a2a-event-result event)))
     (when result
       (a2ui--a2a-show-result-text connection result)))
@@ -783,10 +786,12 @@ options so `a2ui-disconnect' and the sentinel can reach it."
         ;; in batch, so such a prompt never reached the server.
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
-      (insert (a2ui-json-serialize
-               (if (eq (a2ui-a2a-protocol connection) 'agui)
-                   (a2ui-a2a-agui-request connection text)
-                 (a2ui-a2a-request connection text)))))
+      (let ((body (a2ui-json-serialize
+                   (if (eq (a2ui-a2a-protocol connection) 'agui)
+                       (a2ui-a2a-agui-request connection text)
+                     (a2ui-a2a-request connection text)))))
+        (insert body)
+        (a2ui--log-frame connection 'sent body)))
     ;; A new turn starts with a clean deduplication table.
     (setf (a2ui--connection-options connection)
           (plist-put (a2ui--connection-options connection)
@@ -808,10 +813,12 @@ options so `a2ui-disconnect' and the sentinel can reach it."
         ;; in batch, so such a prompt never reached the server.
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
-      (insert (a2ui-json-serialize
-               (if (eq (a2ui-a2a-protocol connection) 'agui)
-                   (a2ui-a2a-agui-action-request connection envelope)
-                 (a2ui-a2a-envelope-request connection envelope)))))
+      (let ((body (a2ui-json-serialize
+                   (if (eq (a2ui-a2a-protocol connection) 'agui)
+                       (a2ui-a2a-agui-action-request connection envelope)
+                     (a2ui-a2a-envelope-request connection envelope)))))
+        (insert body)
+        (a2ui--log-frame connection 'sent body)))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))
     ;; R45: a new turn starts with a clean deduplication table, as
     ;; `a2ui-a2a-send-text' does.  Duplicate envelopes are a within-turn
