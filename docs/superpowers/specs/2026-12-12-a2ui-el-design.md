@@ -190,10 +190,20 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 | `updateComponents` | до `createSurface` — прогрессивный рендер в автоматически созданную «pending»-поверхность, не ошибка; существующие id обновляются, новые добавляются |
 | `updateDataModel` | применяет `set`/`delete`, перерисовывает только связанные узлы |
 | `deleteSurface` | удаляет секцию из буфера и чистит `regions`, `components`, `data` |
-| `callRendererFunction` (v1.0) | находит зарегистрированную renderer-функцию, отвечает `rendererFunctionResponse`; неизвестная — `error` |
-| `agentFunctionResponse` (v1.0) | резолвит ожидающий `callAgentFunction` |
+| `callRendererFunction` (v1.0) | проверяет `catalogId`, регистрацию функции, `allowed-callers`, `requires-user-activation` и поверхность; исполняет функцию и отвечает `rendererFunctionResponse` |
+| `agentFunctionResponse` (v1.0) | резолвит ожидающий вызов из `:pending-agent-calls`; без совпадения или без `value`/`error` пишет `INVALID_FUNCTION_RESPONSE` |
 
-Неизвестный конверт — предупреждение в лог соединения, не ошибка.
+Функции рендерера регистрируются `a2ui-register-function` / `a2ui-unregister-function`
+с `allowed-callers` (`rendererOnly`, `agentOnly`, `rendererOrAgent`) и
+`requires-user-activation`. `rendererFunctionResponse` уходит через
+`a2ui--connection-response-sender`: A2A отправляет его как `message/send` с DataPart,
+MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый транспорт такого
+канала не имеют: вызов не исполняется, в лог пишется предупреждение
+`RENDERER_FUNCTION_UNAVAILABLE`. Исходящий `callAgentFunction` от клиента не
+реализован (документированное ограничение).
+
+Неизвестный конверт: предупреждение `UNKNOWN_MESSAGE` в лог соединения, не ошибка;
+`last-error` не устанавливается и обработчики ошибок не вызываются.
 
 ### 5.3 Data model (RFC 6901)
 
@@ -268,8 +278,19 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 
 Одна точка: `a2ui-on-error-functions`, список функций `(CONNECTION PLIST)`; `PLIST`
 содержит `:code`, `:message`, `:source`. Коды: `INTEGRITY_ERROR`, `PARSE_ERROR`,
-`TRANSPORT_ERROR`, `UNKNOWN_COMPONENT`, `UNKNOWN_CATALOG`, `ACTION_ERROR`.
+`TRANSPORT_ERROR`, `UNKNOWN_COMPONENT`, `UNKNOWN_CATALOG`, `ACTION_ERROR`,
+`VALIDATION_ERROR`.
 Ошибки рендерятся в секцию `⚠` в конце буфера и всегда пишутся в лог соединения.
+Предупреждения (`UNKNOWN_MESSAGE`, `RENDERER_FUNCTION_UNAVAILABLE`,
+`INVALID_FUNCTION_RESPONSE`, `ACTIVITY_DELTA_UNKNOWN`, `ACTIVITY_DELTA_INVALID`)
+пишутся в лог соединения через `a2ui--report-warning` и не ставят `last-error`.
+
+Проверка схем компонентов: `a2ui--standard-component-schemas` задаёт `required` и типы
+для v0.8/v0.9/v1.0, расширения добавляют схемы через `:schema`. Отсутствующее
+обязательное свойство или (в v0.9/v1.0) литерал неверного типа дают
+`VALIDATION_ERROR` через `a2ui--report-error`; динамические значения не проверяются,
+v0.8 проверяет только `required`. Невалидный компонент рендерится хромом
+`⟪invalid: <id> (<type>): <reasons>⟫`.
 
 ## 6. Рендеринг и UX (`a2ui-widgets.el`, режим)
 
@@ -400,9 +421,12 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 - Рукопожатие: GET `<url>/.well-known/agent-card.json`, фолбэк `agent.json`; версия
   выбирается из `capabilities.extensions[]` по префиксу `https://a2ui.org/a2a-extension/a2ui/v`,
   при нескольких — приоритет v1.0 > v0.9.1 > v0.9 > v0.8 (настраивается).
-- Метод по умолчанию `message/stream`; `message/send` — для не-стримингового режима.
-  `params.message` = `{role, messageId, parts, taskId?, contextId?}`,
-  `metadata.a2uiClientCapabilities` — версионно-ключеваный.
+- Метод по умолчанию `message/stream`; `message/send` для не-стримингового режима.
+  `params.message` = `{role, messageId, parts, contextId?}` (без `taskId`):
+  терминальный статус задачи (`completed`, `failed`, `canceled`, `rejected`)
+  очищает `taskId`, и продолжение несёт только `contextId` (сервер отвергает новое
+  сообщение со ссылкой на завершённую задачу). `metadata.a2uiClientCapabilities`
+  версионно-ключеваный.
 - Разбор ответа: поддерживаются обе формы A2A — `result.{task,message,statusUpdate,artifactUpdate}`
   и `kind: "task"|"message"|"status-update"|"artifact-update"` (проверено: v0.9.1-сервер
   отдаёт kebab-case `kind`, конверты в `result.status.message.parts` и `result.artifact.parts`).
@@ -411,11 +435,25 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
   если содержит один из ключей конвертов; массив/wrapper разворачивается. Версия берётся
   из поля `version` внутри конверта, если она есть.
 - Дедупликация: хеш `(surfaceId . serialized)` в пределах хода; повтор не применяется.
-- Raw / AG-UI: `data:` — либо голый конверт, либо AG-UI-событие. Из AG-UI берутся только
-  `CUSTOM` с `name` ∈ {`a2ui`, `a2ui.message`, `a2ui.surface`}; остальные типы логируются
-  и игнорируются.
-- Действия: POST `message/send` с `DataPart` (`application/a2ui+json`), `taskId`/`contextId`
-  последней задачи; при `sendDataModel` — снимок data model в metadata.
+- Raw / AG-UI: `data:` это либо голый конверт, либо AG-UI-событие. Из AG-UI берутся
+  `CUSTOM` с `name` ∈ {`a2ui`, `a2ui.message`, `a2ui.surface`} (legacy),
+  `ACTIVITY_SNAPSHOT` и `ACTIVITY_DELTA` с `activityType` `a2ui-surface` (конверты в
+  `content.a2ui_operations`), а также текст и жизненный цикл запуска; прочие типы
+  игнорируются.
+- Активности AG-UI: `ACTIVITY_SNAPSHOT` сохраняет `content` по `messageId` в options
+  соединения `:activities`; повтор с `replace: false` и тем же `messageId` игнорируется.
+  `ACTIVITY_DELTA` применяет RFC 6902 JSON Patch к сохранённому содержимому
+  (`a2ui--json-patch-apply`, семантическое равенство в `test`, корректный префикс для
+  `move`); неизвестный `messageId` даёт `ACTIVITY_DELTA_UNKNOWN`, отсутствующий или
+  некорректный `patch` даёт `ACTIVITY_DELTA_INVALID`.
+- Жизненный цикл AG-UI: `RUN_STARTED` запоминает `threadId` в `contextId`,
+  `RUN_FINISHED` явно завершает ход без дополнительных действий, `RUN_ERROR` сообщает
+  ошибку.
+- Логирование кадров: `a2ui--log-frame` пишет `(TIME 'received|'sent TEXT)` в лог
+  соединения на A2A/AG-UI и MCP; заголовки запросов в лог не попадают.
+- Действия: POST `message/send` с `DataPart` (`application/a2ui+json`) и `contextId`
+  последней задачи (без `taskId`); при `sendDataModel` снимок data model кладётся в
+  metadata.
 - Завершение: `SIGTERM` процессу при закрытии соединения; stderr — в лог.
 
 ### 7.2 SSE-парсер (чистая функция, общая для A2A и MCP HTTP)
@@ -465,6 +503,10 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 - Реестр: регистрация, `:override nil`, `:catalog`, capabilities для трёх версий.
 - Действия: конверты v0.8/v0.9/v1.0, разворачивание `context` из массива в объект,
   `sendDataModel`.
+- Функции рендерера: регистрация, `allowed-callers`, `catalogId`, ответ через A2A/MCP,
+  fail-closed на AG-UI и файловом транспорте, `agentFunctionResponse`.
+- Валидация схем (`VALIDATION_ERROR`, `⟪invalid: ...⟫`), RFC 6902 JSON Patch,
+  хранилище активностей `ACTIVITY_SNAPSHOT`/`ACTIVITY_DELTA`, логирование кадров.
 - Дифф: выбор узла для перерисовки, обратный индекс путей, сохранение фокуса.
 
 ### 8.2 Парсеры как чистые функции

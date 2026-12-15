@@ -55,8 +55,14 @@ containers with the same child id and array path no longer collide;
 `a2ui-patch-clears-stale-template-record` proves a patched node drops
 its old template record; and
 `a2ui-save-focus-ignores-dead-marker-region` proves focus save skips
-regions whose markers are dead. The suite now reports 240 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 240.
+regions whose markers are dead. The other recent groups cover v1.0
+function RPC (`a2ui-call-renderer-function-*`,
+`a2ui-agent-function-response-*`, `a2ui-a2a-response-request-shape`),
+RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
+`a2ui-a2a-activity-delta-*`), schema validation
+(`a2ui-validation-*`), and frame logging
+(`a2ui-*-logs-*-frame`). The suite now reports 261 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 261.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate

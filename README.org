@@ -184,6 +184,13 @@ that declare =acceptsInlineCatalogs= can then use them.
   so a later =updateDataModel= for one item repaints that item only; a
   change to the array itself repaints the container.  See
   =docs/templates.md=.
+- v1.0 renderer functions are registered with =a2ui-register-function=
+  and answered over A2A =message/send= or MCP =tools/call=
+  (=a2ui_function_response=), while AG-UI and file replay fail closed
+  with =RENDERER_FUNCTION_UNAVAILABLE=.  Component props are validated
+  against catalog schemas (=VALIDATION_ERROR=, invalid components show
+  =⟪invalid: ...⟫=), and every received and sent wire frame is recorded
+  in the protocol log via =a2ui--log-frame=.
 
 * Tests
 
