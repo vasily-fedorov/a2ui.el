@@ -2504,9 +2504,30 @@ keys are sorted deterministically so the choice is stable."
   (let* ((result (a2ui-json-parse
                   "{\"kind\":\"status-update\",\"status\":{\"state\":\"working\",\"message\":{\"parts\":[{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/a\",\"value\":1}}}]}}}"))
          (artifact (a2ui-json-parse
-                    "{\"kind\":\"artifact-update\",\"artifact\":{\"parts\":[{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"deleteSurface\":{\"surfaceId\":\"s\"}}}]}}")))
+                    "{\"kind\":\"artifact-update\",\"artifact\":{\"parts\":[{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/json+a2ui\"},\"data\":{\"deleteSurface\":{\"surfaceId\":\"s\"}}}]}}"))
+         (task (a2ui-json-parse
+                (concat "{\"kind\":\"task\","
+                        "\"artifacts\":[{\"artifactId\":\"a1\",\"parts\":["
+                        "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/a2ui+json\"},"
+                        "\"data\":{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"login\",\"components\":[]}}}]}],"
+                        "\"history\":["
+                        "{\"kind\":\"message\",\"role\":\"user\",\"parts\":["
+                        "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/a2ui+json\"},"
+                        "\"data\":{\"action\":{\"name\":\"sign_in\",\"surfaceId\":\"login\"}}}]},"
+                        "{\"kind\":\"message\",\"role\":\"agent\",\"parts\":["
+                        "{\"kind\":\"data\",\"metadata\":{\"mimeType\":\"application/a2ui+json\"},"
+                        "\"data\":{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"login\",\"components\":[]}}}]}"
+                        "]}")))
+         (task-envelopes (a2ui-a2a-result-envelopes task)))
     (should (= (length (a2ui-a2a-result-envelopes result)) 1))
-    (should (= (length (a2ui-a2a-result-envelopes artifact)) 1))))
+    (should (= (length (a2ui-a2a-result-envelopes artifact)) 1))
+    (should (= (length task-envelopes) 2))
+    (should (seq-every-p (lambda (envelope)
+                           (a2ui--jhas envelope "updateComponents"))
+                         task-envelopes))
+    (should-not (seq-some (lambda (envelope)
+                            (a2ui--jhas envelope "action"))
+                          task-envelopes))))
 
 (ert-deftest a2ui-a2a-action-part ()
   (let* ((conn (a2ui-test--conn))
@@ -3465,9 +3486,19 @@ The process buffers are named \" *a2ui-a2a-out*\" and
           (concat "{\"kind\":\"status-update\",\"status\":{\"message\":{\"parts\":"
                   "[{\"kind\":\"data\",\"metadata\":{\"mimeType\":"
                   "\"application/json+a2ui\"},\"data\":{\"deleteSurface\":"
-                  "{\"surfaceId\":\"s\"}}}]}}}"))))
+                  "{\"surfaceId\":\"s\"}}}]}}}")))
+        (task-history
+         (a2ui-json-parse
+          (concat "{\"kind\":\"task\",\"history\":["
+                  "{\"kind\":\"message\",\"role\":\"user\",\"parts\":["
+                  "{\"kind\":\"text\",\"text\":\"Show a login form\"}]},"
+                  "{\"kind\":\"message\",\"role\":\"agent\",\"parts\":["
+                  "{\"kind\":\"text\",\"text\":\"You are now signed in.\"}]}"
+                  "]}"))))
     (should (equal (a2ui--a2a-result-text text-result) "Please sign in below."))
     (should-not (a2ui--a2a-result-text data-only))
+    (should (equal (a2ui--a2a-result-text task-history)
+                   "You are now signed in."))
     ;; The prompt echo is a user message and must not read as prose.
     (should-not (a2ui--a2a-result-text
                  (a2ui-json-parse

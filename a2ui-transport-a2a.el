@@ -298,8 +298,10 @@ METHOD defaults to message/stream."
 
 (defun a2ui-a2a-result-envelopes (result)
   "Return the A2UI envelopes carried by an A2A RESULT object.
-Envelopes arrive in `status.message.parts' while streaming and again
-in `artifact.parts'; duplicates are handled by the caller."
+Envelopes arrive in `status.message.parts', `artifact.parts' and
+`message.parts', and can also be repeated in `artifacts[].parts' and
+agent-role `history' messages of a Task result; duplicates are handled
+by the caller."
   (let ((parts nil))
     (let ((message (a2ui--jget (a2ui--jget result "status") "message")))
       (setq parts (append parts
@@ -310,6 +312,13 @@ in `artifact.parts'; duplicates are handled by the caller."
     (let ((message (a2ui--jget result "message")))
       (setq parts (append parts
                           (a2ui--object-seq (a2ui--jget message "parts")))))
+    (dolist (artifact (a2ui--object-seq (a2ui--jget result "artifacts")))
+      (setq parts (append parts
+                          (a2ui--object-seq (a2ui--jget artifact "parts")))))
+    (dolist (message (a2ui--object-seq (a2ui--jget result "history")))
+      (when (equal (a2ui--jget message "role") "agent")
+        (setq parts (append parts
+                            (a2ui--object-seq (a2ui--jget message "parts"))))))
     (apply #'append (mapcar #'a2ui-a2a-part-envelopes parts))))
 
 (defun a2ui-a2a-part-mime ()
@@ -318,22 +327,31 @@ in `artifact.parts'; duplicates are handled by the caller."
 
 (defun a2ui--a2a-result-text (result)
   "Return the agent prose carried by an A2A RESULT, or nil.
-The text parts of `status.message.parts', `artifact.parts' and
-`message.parts' are concatenated in wire order.  Status messages whose
-role is \"user\" are skipped: the scripted agent echoes the prompt in
-the first status update, and replaying it would show the user's own
-sentence back as the agent's prose."
-  (let ((texts nil))
+The text parts of `status.message.parts', `artifact.parts',
+`message.parts', `artifacts[].parts' and agent-role `history' messages
+are concatenated in wire order.  Messages whose role is \"user\" are
+skipped: the scripted agent echoes the prompt in the first status
+update and Task history repeats the user message, and replaying it
+would show the user's own sentence back as the agent's prose."
+  (let ((part-lists nil)
+        (texts nil))
     (dolist (message (list (a2ui--jget (a2ui--jget result "status") "message")
                            (a2ui--jget result "artifact")
                            (a2ui--jget result "message")))
       (unless (equal (a2ui--jget message "role") "user")
-        (dolist (part (a2ui--object-seq (a2ui--jget message "parts")))
-          (let ((text (a2ui--jget part "text")))
-            (when (and (equal (a2ui--jget part "kind") "text")
-                       (stringp text)
-                       (not (string-blank-p text)))
-              (push text texts))))))
+        (push (a2ui--object-seq (a2ui--jget message "parts")) part-lists)))
+    (dolist (artifact (a2ui--object-seq (a2ui--jget result "artifacts")))
+      (push (a2ui--object-seq (a2ui--jget artifact "parts")) part-lists))
+    (dolist (message (a2ui--object-seq (a2ui--jget result "history")))
+      (when (equal (a2ui--jget message "role") "agent")
+        (push (a2ui--object-seq (a2ui--jget message "parts")) part-lists)))
+    (dolist (parts (nreverse part-lists))
+      (dolist (part parts)
+        (let ((text (a2ui--jget part "text")))
+          (when (and (equal (a2ui--jget part "kind") "text")
+                     (stringp text)
+                     (not (string-blank-p text)))
+            (push text texts)))))
     (let ((joined (string-trim (apply #'concat (nreverse texts)))))
       (unless (string-empty-p joined) joined))))
 
