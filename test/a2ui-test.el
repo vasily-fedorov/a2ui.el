@@ -4054,7 +4054,8 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
           (should-not called)
           (should-not (a2ui--connection-last-error conn))
           (let ((entry (car (a2ui--connection-log conn))))
-            (should (equal (nth 1 entry) 'warning))))
+            (should (equal (nth 1 entry) 'warning))
+            (should (equal (nth 2 entry) "RENDERER_FUNCTION_UNAVAILABLE"))))
       (a2ui-unregister-function "getScreenResolution" catalog))))
 
 (ert-deftest a2ui-agent-function-response-resolves-pending ()
@@ -4081,7 +4082,8 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
       "{\"agentFunctionResponse\":{\"functionCallId\":\"nope\",\"error\":{\"code\":\"X\",\"message\":\"y\"}}}"))
     (should-not (a2ui--connection-last-error conn))
     (let ((entry (car (a2ui--connection-log conn))))
-      (should (equal (nth 1 entry) 'warning)))))
+      (should (equal (nth 1 entry) 'warning))
+      (should (equal (nth 2 entry) "INVALID_FUNCTION_RESPONSE")))))
 
 (ert-deftest a2ui-a2a-response-request-shape ()
   (let* ((conn (a2ui-test--conn))
