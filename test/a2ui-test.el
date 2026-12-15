@@ -540,7 +540,7 @@
 (ert-deftest a2ui-client-capabilities-all-versions ()
   ;; R31: the v1.0 entry is keyed by the wire string "1.0".
   (should (equal (sort (mapcar #'car (a2ui-get-client-capabilities)) #'string<)
-                 '("1.0" "v0.8" "v0.9"))))
+                 '("1.0" "v0.8" "v0.9" "v0.9.1"))))
 
 (ert-deftest a2ui-client-capabilities-inline-catalog ()
   (unwind-protect

@@ -1085,7 +1085,7 @@ text, while a \"1.0\" entry produces surfaces).")
 VERSION limits the result to that version; by default every
 supported version is present.  The object is keyed by the protocol
 version string and carries `supportedCatalogIds' and `inlineCatalogs'."
-  (let ((versions (if version (list version) '("v0.8" "v0.9" "v1.0"))))
+  (let ((versions (if version (list version) a2ui-known-versions)))
     (mapcar
      (lambda (each)
        (let ((ids (delq nil (list (cdr (assoc each a2ui-standard-catalog-ids))
