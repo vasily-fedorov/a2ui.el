@@ -153,6 +153,30 @@ the shared lookup is not consulted.
 Components registered with a schema appear in =inlineCatalogs=; servers
 that declare =acceptsInlineCatalogs= can then use them.
 
+* Renderer functions
+
+A v1.0 agent may call a function registered on the renderer with a
+=callRendererFunction= message; the client answers with
+=rendererFunctionResponse=.
+
+#+begin_src elisp
+  (a2ui-register-function
+   "getScreenResolution"
+   (lambda (_args _context _surface) [1920 1080])
+   :allowed-callers "rendererOrAgent")
+#+end_src
+
+The handler receives the resolved =args= object and returns a JSON value.
+=:allowed-callers= defaults to =rendererOnly= (=agentOnly= and
+=rendererOrAgent= may be called by the agent); =:requires-user-activation=
+blocks agent calls.  A call with a missing or unknown =catalogId=, an
+unregistered function, a disallowed caller or a missing surface is
+answered with =INVALID_FUNCTION_CALL=; an error in the handler becomes
+=EXECUTION_ERROR=.  Functions defined by the standard basic catalog
+(=required=, =regex=, =length=, =numeric=, =email=, =formatString=,
+=formatNumber=, =formatCurrency=, =formatDate=, =pluralize=, =openUrl=,
+=and=, =or=, =not=) stay =rendererOnly=.
+
 * Compatibility notes
 
 - v0.8 (deprecated), v0.9 / v0.9.1 (previous) and v1.0 (current) are all
@@ -185,13 +209,28 @@ that declare =acceptsInlineCatalogs= can then use them.
   change to the array itself repaints the container.  See
   =docs/templates.md=.
 - v1.0 renderer functions are registered with =a2ui-register-function=
-  and answered over A2A =message/send= or MCP =tools/call=
-  (=a2ui_function_response=), while AG-UI and file replay fail closed
-  with =RENDERER_FUNCTION_UNAVAILABLE=.  Component props are validated
-  against catalog schemas (=VALIDATION_ERROR=, invalid components show
-  =⟪invalid: ...⟫=); A2A/AG-UI and MCP request and response frames are
-  recorded in the protocol log via =a2ui--log-frame=, except MCP
-  notifications sent when no tool is bound.
+  (with =:allowed-callers= and =:requires-user-activation=) and answered
+  over A2A =message/send= or MCP =tools/call= (=a2ui_function_response=),
+  while AG-UI and file replay fail closed with
+  =RENDERER_FUNCTION_UNAVAILABLE=.  Incoming =agentFunctionResponse=
+  resolves pending renderer-initiated calls; outgoing =callAgentFunction=
+  is not implemented.
+- Component props are validated against the standard catalog schemas
+  (v0.8 checks =required= only) and against a registered component's
+  =:schema=; dynamic values are skipped, violations log
+  =VALIDATION_ERROR=, and invalid components show
+  =⟪invalid: <id> (<type>): <reasons>⟫=.
+- A2A/AG-UI and MCP request and response frames are recorded in the
+  protocol log via =a2ui--log-frame=, except MCP notifications sent when
+  no tool is bound.  An unknown envelope logs an =UNKNOWN_MESSAGE=
+  warning and does not set =last-error=.
+- =ACTIVITY_DELTA= is applied as an RFC 6902 JSON Patch to the activity
+  content stored for its =messageId=; an unknown id or invalid patch
+  logs a warning.
+- After a terminal A2A task the next =message/send= carries =contextId=
+  only; =taskId= is not sent.
+- The default client capabilities advertise =v0.9.1= as well as v0.8,
+  v0.9 and v1.0.
 
 * Tests
 

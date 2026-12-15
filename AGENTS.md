@@ -5,10 +5,10 @@ Instructions for anyone, human or agent, working in this repository.
 ## What this is
 
 `a2ui.el` is a native A2UI client and renderer for GNU Emacs 30.1+: it
-connects directly to A2A servers (JSON-RPC over HTTP/SSE) and MCP servers
-(stdio, Streamable HTTP) and renders the generative interfaces they send.
-No wrapper servers, no third-party Emacs packages; the only external
-process is `curl`.
+connects directly to A2A servers (JSON-RPC over HTTP/SSE), AG-UI
+endpoints, and MCP servers (stdio, Streamable HTTP), and renders the
+generative interfaces they send.  No wrapper servers, no third-party
+Emacs packages; the only external process is `curl`.
 
 ## Environment
 
@@ -65,6 +65,10 @@ root and in `test/` and rerun.
   helpers exist for that boundary; do not bypass them.
 - **`let` initialises all values before binding**, so callbacks that close
   over each other need `let*`.
+- **An A2A Task result carries its parts in `result.artifacts[].parts` and
+  its prose in `result.history` (agent role); `result.artifact` and
+  `result.status.message` are the streaming shapes.** The result helpers
+  read both; keep them in step when editing the result path.
 
 ## Live stands
 
@@ -77,8 +81,10 @@ git clone --depth 1 https://github.com/a2ui-project/a2ui.git /tmp/a2ui-upstream
 cd /tmp/a2ui-upstream && uv sync --package a2ui-e2e-agent
 cd - && A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh
 
-# AG-UI: any endpoint that has no agent card and streams CUSTOM events.
-# It needs a bearer token for the hosted demo.
+# AG-UI: any endpoint that has no agent card.  The surface arrives as an
+# ACTIVITY_SNAPSHOT event whose activityType is a2ui-surface and whose
+# content.a2ui_operations array holds the envelopes; a legacy CUSTOM event
+# named a2ui is still read.  It needs a bearer token for the hosted demo.
 #   (setq a2ui-authorization-header "Bearer <token>")
 #   (a2ui-connect-agui "https://example.test/awp")
 
@@ -124,3 +130,4 @@ uv run --with 'mcp<2' python -m server --transport stdio
 | how to test, and what is not covered | `docs/testing.md` |
 | what was measured end to end | `docs/e2e-report.md` |
 | why a list template keys regions by instance | `docs/templates.md` |
+| v1.0 renderer functions, schema validation, JSON Patch, frame logging | `docs/superpowers/specs/2026-12-15-a2ui-standard-compliance-design.md` |
