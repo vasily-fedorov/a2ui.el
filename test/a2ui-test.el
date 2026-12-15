@@ -1258,7 +1258,8 @@ through `a2ui-apply-result', so tests must do both."
   ;; A non-string `text' must go through the shared coercion, not a
   ;; local `format', so numbers, booleans and null behave as elsewhere.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"n\",\"b\",\"z\"]},{\"id\":\"n\",\"component\":\"Text\",\"text\":42},{\"id\":\"b\",\"component\":\"Text\",\"text\":true},{\"id\":\"z\",\"component\":\"Text\",\"text\":null}]"))
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"n\",\"b\",\"z\"]},{\"id\":\"n\",\"component\":\"Text\",\"text\":{\"path\":\"/n\"}},{\"id\":\"b\",\"component\":\"Text\",\"text\":{\"path\":\"/b\"}},{\"id\":\"z\",\"component\":\"Text\",\"text\":{\"path\":\"/z\"}}]"
+                  "{\"n\":42,\"b\":true,\"z\":null}"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "42" (buffer-string)))
@@ -1370,7 +1371,8 @@ through `a2ui-apply-result', so tests must do both."
   ;; shadow the v0.8 usage hint, and a null maxValue must not turn a
   ;; progress bar into a division.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t\",\"p\"]},{\"id\":\"t\",\"component\":\"Text\",\"text\":\"Hinted\",\"variant\":null,\"usageHint\":\"h2\"},{\"id\":\"p\",\"component\":\"Progress\",\"value\":50,\"maxValue\":null}]"))
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t\",\"p\"]},{\"id\":\"t\",\"component\":\"Text\",\"text\":\"Hinted\",\"variant\":{\"path\":\"/variant\"},\"usageHint\":\"h2\"},{\"id\":\"p\",\"component\":\"Progress\",\"value\":50,\"maxValue\":null}]"
+                  "{\"variant\":null}"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (goto-char (point-min))
@@ -1462,7 +1464,7 @@ through `a2ui-apply-result', so tests must do both."
   ;; An empty value without :size makes a zero-width field, and the
   ;; first character then signals "Change in different fields".
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"TextField\",\"value\":{\"path\":\"/name\"}}]"
+                  "[{\"id\":\"root\",\"component\":\"TextField\",\"label\":\"\",\"value\":{\"path\":\"/name\"}}]"
                   "{\"name\":\"\"}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -1515,7 +1517,7 @@ through `a2ui-apply-result', so tests must do both."
 (ert-deftest a2ui-widget-choice-picker-renders-options ()
   ;; A menu shows the selected option only; the rest live in the menu.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"options\":[{\"label\":\"Small\",\"value\":\"s\"},{\"label\":\"Large\",\"value\":\"l\"}]}]"))
+                  "[{\"id\":\"root\",\"component\":\"ChoicePicker\",\"options\":[{\"label\":\"Small\",\"value\":\"s\"},{\"label\":\"Large\",\"value\":\"l\"}],\"value\":[]}]"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "Small" (buffer-string)))
@@ -1554,7 +1556,7 @@ through `a2ui-apply-result', so tests must do both."
 
 (ert-deftest a2ui-widget-slider-adjusts-value ()
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"volume\":5}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -1573,7 +1575,7 @@ through `a2ui-apply-result', so tests must do both."
   ;; value makes a second click repeat the first increment.  Values
   ;; must be read from the data model and clamped to the range.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"step\":2,\"minValue\":0,\"maxValue\":5}]"
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"step\":2,\"minValue\":0,\"maxValue\":5,\"max\":5}]"
                   "{\"v\":4}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -1596,7 +1598,7 @@ through `a2ui-apply-result', so tests must do both."
 
 (ert-deftest a2ui-widget-slider-tolerates-non-numeric-value ()
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"v\":\"loud\"}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -1671,7 +1673,8 @@ through `a2ui-apply-result', so tests must do both."
   ;; placeholder: an Icon with a null name printed "icon: ", and an
   ;; Image never fell back to its url.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"desc\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":null},{\"id\":\"img\",\"component\":\"Image\",\"description\":null,\"url\":\"http://x/y.png\"},{\"id\":\"desc\",\"component\":\"Image\",\"description\":\"A chart\",\"url\":\"http://x/z.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":null},{\"id\":\"v\",\"component\":\"Video\",\"url\":null},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"))
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"desc\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":{\"path\":\"/name\"}},{\"id\":\"img\",\"component\":\"Image\",\"description\":{\"path\":\"/description\"},\"url\":\"http://x/y.png\"},{\"id\":\"desc\",\"component\":\"Image\",\"description\":\"A chart\",\"url\":\"http://x/z.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":{\"path\":\"/url\"}},{\"id\":\"v\",\"component\":\"Video\",\"url\":{\"path\":\"/url\"}},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"
+                  "{\"name\":null,\"description\":null,\"url\":null}"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       ;; Literal searches: a regexp "icon: ?" would match "icon: "
@@ -1791,7 +1794,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
   ;; must be repainted even though `a2ui--write-path' normally skips it
   ;; to protect a field being edited.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"sl\"]},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"sl\"]},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"volume\":5}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -1819,7 +1822,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
   ;; A model value outside the range reads as the clamped bound, not
   ;; as the raw number.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Slider\",\"value\":{\"path\":\"/volume\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"volume\":99}"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
@@ -1833,7 +1836,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
   ;; Slider's value, and further typing signalled
   ;; "Attempt to change text outside editable field".
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"v\":5}"))
          (buffer (nth 1 result))
          (surface (nth 2 result))
@@ -1907,7 +1910,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
   ;; containing point and got rebuilt from the model, discarding the
   ;; edit in progress.
   (let* ((result (a2ui-test--render-surface
-                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10}]"
+                  "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"sl\"]},{\"id\":\"tf\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"path\":\"/v\"}},{\"id\":\"sl\",\"component\":\"Slider\",\"label\":\"Volume\",\"value\":{\"path\":\"/v\"},\"minValue\":0,\"maxValue\":10,\"max\":10}]"
                   "{\"v\":5}"))
          (buffer (nth 1 result))
          (surface (nth 2 result)))
@@ -4099,5 +4102,57 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
       (should (equal (a2ui--jget (aref (a2ui--jget part "data") 0)
                                  "rendererFunctionResponse")
                      (a2ui--jget envelope "rendererFunctionResponse"))))))
+
+(ert-deftest a2ui-validation-reports-missing-required-prop ()
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply
+     conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\"}]}}")
+    (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                   "VALIDATION_ERROR"))
+    (with-current-buffer buffer
+      (should (string-match-p "invalid: root (Text)" (buffer-string))))))
+
+(ert-deftest a2ui-validation-reports-wrong-type ()
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply
+     conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":123}]}}")
+    (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                   "VALIDATION_ERROR"))
+    (with-current-buffer buffer
+      (should (string-match-p "invalid: root (Text)" (buffer-string))))))
+
+(ert-deftest a2ui-validation-skips-dynamic-values ()
+  (let* ((conn (a2ui-test--conn)))
+    (setq a2ui--render-synchronously t)
+    (a2ui-test--apply
+     conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Text\",\"text\":{\"path\":\"/x\"}}]}}")
+    (should-not (a2ui--connection-last-error conn))))
+
+(ert-deftest a2ui-validation-uses-extension-schema ()
+  (let* ((conn (a2ui-test--conn)))
+    (unwind-protect
+        (progn
+          (a2ui-register-component
+           "Custom" (lambda (&rest _) nil) :catalog "customcat"
+           :schema (a2ui-json-parse
+                    "{\"type\":\"object\",\"required\":[\"label\"],\"properties\":{\"label\":{\"type\":\"string\"}}}"))
+          (setq a2ui--render-synchronously t)
+          (a2ui-test--apply
+           conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"customcat\",\"root\":\"root\"}}")
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Custom\"}]}}")
+          (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                         "VALIDATION_ERROR")))
+      (a2ui-unregister-component "Custom" "customcat"))))
 
 (provide 'a2ui-test)

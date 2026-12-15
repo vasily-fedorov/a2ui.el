@@ -247,6 +247,13 @@ pair for the node."
       (cond
        ((null node)
         (a2ui--insert-chrome (format "⟪missing: %s⟫" (car key)) 'help-echo (car key)))
+       ((gethash (car key) (a2ui--surface-validation-errors surface))
+        (let ((errors (gethash (car key)
+                               (a2ui--surface-validation-errors surface))))
+          (a2ui--insert-chrome
+           (format "⟪invalid: %s (%s): %s⟫" (car key) (a2ui--node-type node)
+                   (string-join errors "; "))
+           'help-echo (string-join errors "; "))))
        (t
         (let ((renderer (a2ui--component-renderer
                          (a2ui--node-type node)

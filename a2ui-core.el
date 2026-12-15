@@ -706,6 +706,7 @@ returns nil for static children."
   (instance-parents (make-hash-table :test #'equal))
   (templates (make-hash-table :test #'equal))
   (rendered (make-hash-table :test #'equal))
+  (validation-errors (make-hash-table :test #'equal))
   (pending nil)
   (section nil)
   (generation 0))
@@ -843,6 +844,10 @@ patch only those regions."
              (id (a2ui--node-id node)))
         (when id
           (puthash id node (a2ui--surface-components surface))
+          (let ((errors (a2ui--node-validation-errors surface node)))
+            (if errors
+                (puthash id errors (a2ui--surface-validation-errors surface))
+              (remhash id (a2ui--surface-validation-errors surface))))
           (unless (equal (gethash id before)
                          (cons (a2ui--node-type node) (a2ui--node-props node)))
             (push id changed)))))
@@ -885,8 +890,9 @@ CONNECTION is the connection the PAYLOAD arrived on."
           (a2ui--surface-apply-ops
            surface (list (list 'set "" (a2ui--jget payload "dataModel")))))
         (when (a2ui--jhas payload "components")
-          (a2ui--surface-set-components
-           surface (a2ui--jget payload "components") version))
+          (let ((changed (a2ui--surface-set-components
+                          surface (a2ui--jget payload "components") version)))
+            (a2ui--report-validation-errors connection surface changed)))
         (list :surface surface :redraw id))))))
 
 (defun a2ui--handle-update-components (connection payload version)
@@ -896,6 +902,7 @@ CONNECTION is the connection the PAYLOAD arrived on."
          (surface (a2ui--surface-ensure connection id version))
          (changed (a2ui--surface-set-components
                    surface (a2ui--jget payload "components") version)))
+    (a2ui--report-validation-errors connection surface changed)
     (list :surface surface :dirty changed)))
 
 (defun a2ui--handle-update-data (connection payload version)
@@ -1218,6 +1225,181 @@ surface being rendered."
     ("v0.9.1" . "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json")
     ("v1.0" . "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
   "Standard catalog id per protocol version.")
+
+(defconst a2ui--standard-component-schemas
+  '(("v0.8"
+    ("Text" . (:required ("text") :types (("text" . "object") ("usageHint" . "string"))))
+    ("Image" . (:required ("url") :types (("url" . "object") ("altText" . "object") ("fit" . "string") ("usageHint" . "string"))))
+    ("Icon" . (:required ("name") :types (("name" . "object"))))
+    ("Video" . (:required ("url") :types (("url" . "object"))))
+    ("AudioPlayer" . (:required ("url") :types (("url" . "object") ("description" . "object"))))
+    ("Row" . (:required ("children") :types (("children" . "object") ("distribution" . "string") ("alignment" . "string"))))
+    ("Column" . (:required ("children") :types (("children" . "object") ("distribution" . "string") ("alignment" . "string"))))
+    ("List" . (:required ("children") :types (("children" . "object") ("direction" . "string") ("alignment" . "string"))))
+    ("Card" . (:required ("child") :types (("child" . "string"))))
+    ("Tabs" . (:required ("tabItems") :types (("tabItems" . "array"))))
+    ("Divider" . (:required () :types (("axis" . "string"))))
+    ("Modal" . (:required ("entryPointChild" "contentChild") :types (("entryPointChild" . "string") ("contentChild" . "string"))))
+    ("Button" . (:required ("child" "action") :types (("child" . "string") ("primary" . "boolean") ("action" . "object"))))
+    ("CheckBox" . (:required ("label" "value") :types (("label" . "object") ("value" . "object"))))
+    ("TextField" . (:required ("label") :types (("label" . "object") ("text" . "object") ("textFieldType" . "string") ("validationRegexp" . "string"))))
+    ("DateTimeInput" . (:required ("value") :types (("value" . "object") ("enableDate" . "boolean") ("enableTime" . "boolean"))))
+    ("MultipleChoice" . (:required ("selections" "options") :types (("selections" . "object") ("options" . "array") ("maxAllowedSelections" . "integer") ("variant" . "string") ("filterable" . "boolean"))))
+    ("Slider" . (:required ("value") :types (("label" . "object") ("value" . "object") ("minValue" . "number") ("maxValue" . "number")))))
+   ("v0.9"
+    ("Text" . (:required ("text") :types (("text" . ("object" "string")) ("variant" . "string"))))
+    ("Image" . (:required ("url") :types (("url" . ("object" "string")) ("description" . ("object" "string")) ("fit" . "string") ("variant" . "string"))))
+    ("Icon" . (:required ("name") :types (("name" . ("object" "string")))))
+    ("Video" . (:required ("url") :types (("url" . ("object" "string")))))
+    ("AudioPlayer" . (:required ("url") :types (("url" . ("object" "string")) ("description" . ("object" "string")))))
+    ("Row" . (:required ("children") :types (("justify" . "string") ("align" . "string"))))
+    ("Column" . (:required ("children") :types (("justify" . "string") ("align" . "string"))))
+    ("List" . (:required ("children") :types (("direction" . "string") ("align" . "string") ("listStyle" . "string"))))
+    ("Card" . (:required ("child") :types ()))
+    ("Tabs" . (:required ("tabs") :types (("tabs" . "array"))))
+    ("Modal" . (:required ("trigger" "content") :types ()))
+    ("Divider" . (:required () :types (("axis" . "string"))))
+    ("Button" . (:required ("child" "action") :types (("variant" . "string"))))
+    ("TextField" . (:required ("label") :types (("label" . ("object" "string")) ("value" . ("object" "string")) ("variant" . "string") ("validationRegexp" . "string"))))
+    ("CheckBox" . (:required ("label" "value") :types (("label" . ("object" "string")) ("value" . ("object" "boolean")))))
+    ("ChoicePicker" . (:required ("options" "value") :types (("label" . ("object" "string")) ("variant" . "string") ("options" . "array") ("value" . ("object" "array")) ("displayStyle" . "string") ("filterable" . "boolean"))))
+    ("Slider" . (:required ("value" "max") :types (("label" . ("object" "string")) ("min" . "number") ("max" . "number") ("value" . ("object" "number")))))
+    ("DateTimeInput" . (:required ("value") :types (("value" . ("object" "string")) ("enableDate" . "boolean") ("enableTime" . "boolean") ("label" . ("object" "string"))))))
+   ("v1.0"
+    ("Text" . (:required ("text") :types (("text" . ("object" "string")) ("variant" . "string"))))
+    ("Image" . (:required ("url") :types (("url" . ("object" "string")) ("description" . ("object" "string")) ("fit" . "string") ("variant" . "string"))))
+    ("Icon" . (:required ("name") :types (("name" . ("object" "string")))))
+    ("Video" . (:required ("url") :types (("url" . ("object" "string")) ("posterUrl" . ("object" "string")))))
+    ("AudioPlayer" . (:required ("url") :types (("url" . ("object" "string")) ("description" . ("object" "string")))))
+    ("Row" . (:required ("children") :types (("justify" . "string") ("align" . "string"))))
+    ("Column" . (:required ("children") :types (("justify" . "string") ("align" . "string"))))
+    ("List" . (:required ("children") :types (("direction" . "string") ("align" . "string"))))
+    ("Card" . (:required ("child") :types ()))
+    ("Tabs" . (:required ("tabs") :types (("tabs" . "array"))))
+    ("Modal" . (:required ("trigger" "content") :types ()))
+    ("Divider" . (:required () :types (("axis" . "string"))))
+    ("Button" . (:required ("child" "action") :types (("variant" . "string"))))
+    ("TextField" . (:required ("label" "value") :types (("label" . ("object" "string")) ("value" . ("object" "string")) ("placeholder" . ("object" "string")) ("variant" . "string"))))
+    ("CheckBox" . (:required ("label" "value") :types (("label" . ("object" "string")) ("value" . ("object" "boolean")))))
+    ("ChoicePicker" . (:required ("options" "value") :types (("label" . ("object" "string")) ("variant" . "string") ("options" . "array") ("value" . ("object" "array")) ("displayStyle" . "string") ("filterable" . "boolean"))))
+    ("Slider" . (:required ("value" "max") :types (("label" . ("object" "string")) ("min" . "number") ("max" . "number") ("value" . ("object" "number")) ("steps" . "integer"))))
+    ("DateTimeInput" . (:required ("value") :types (("value" . ("object" "string")) ("enableDate" . "boolean") ("enableTime" . "boolean") ("label" . ("object" "string")))))))
+  "Compact required/type schemas of the standard basic catalog per version.")
+
+(defun a2ui--standard-schema-version (version)
+  "Return the schema table key for VERSION."
+  (cond ((equal version "v0.9.1") "v0.9")
+        ((member version '("v0.8" "v0.9" "v1.0")) version)
+        (t "v1.0")))
+
+(defun a2ui--schema-compact (schema)
+  "Return (:required ... :types ...) compacted from JSON schema SCHEMA."
+  (when (a2ui--jobject-p schema)
+    (list
+     :required (append (a2ui--jget schema "required") nil)
+     :types (mapcar
+             (lambda (cell)
+               (let ((type (a2ui--jget (cdr cell) "type")))
+                 (cons (car cell)
+                       (cond ((stringp type) type)
+                             ((vectorp type) (append type nil))
+                             (t nil)))))
+             (a2ui--jget schema "properties")))))
+
+(defun a2ui--component-schema (surface type)
+  "Return the compact schema plist for component TYPE on SURFACE."
+  (let* ((version (a2ui--standard-schema-version
+                   (a2ui--surface-version surface)))
+         (standard (cdr (assoc type
+                               (cdr (assoc version
+                                           a2ui--standard-component-schemas))))))
+    (or standard
+        (let ((schema (seq-some
+                       (lambda (catalog)
+                         (plist-get (gethash (cons catalog type) a2ui--registry)
+                                    :schema))
+                       (list (a2ui--surface-catalog-id surface)
+                             a2ui-catalog-extensions
+                             a2ui-catalog-standard))))
+          (and schema (a2ui--schema-compact schema))))))
+
+(defun a2ui--literal-value (form)
+  "Return the literal payload of normalized FORM, or `dynamic'."
+  (cond
+   ((eq (car-safe form) :lit) (nth 1 form))
+   ((eq (car-safe form) :raw)
+    (let ((raw (nth 1 form)))
+      (if (and (a2ui--jobject-p raw)
+               (or (a2ui--jhas raw "@path") (a2ui--jhas raw "path")
+                   (a2ui--jhas raw "@call") (a2ui--jhas raw "call")
+                   (a2ui--jhas raw "literalString")
+                   (a2ui--jhas raw "literalNumber")
+                   (a2ui--jhas raw "literalBoolean")))
+          'dynamic
+        raw)))
+   (t 'dynamic)))
+
+(defun a2ui--json-type (value)
+  "Return the JSON type name of VALUE."
+  (cond ((stringp value) "string")
+        ((integerp value) "integer")
+        ((floatp value) "number")
+        ((or (eq value t) (eq value a2ui--false)) "boolean")
+        ((eq value a2ui--null) "null")
+        ((vectorp value) "array")
+        ((and (listp value) (a2ui--jobject-p value)) "object")
+        (t nil)))
+
+(defun a2ui--json-type-matches-p (value expected)
+  "Return non-nil when VALUE matches EXPECTED JSON type name or list."
+  (let ((actual (a2ui--json-type value)))
+    (cond
+     ((stringp expected)
+      (or (equal actual expected)
+          (and (equal expected "number")
+               (member actual '("integer" "number")))))
+     ((listp expected)
+      (seq-some (lambda (name) (a2ui--json-type-matches-p value name))
+                expected))
+     (t t))))
+
+(defun a2ui--node-validation-errors (surface node)
+  "Return the validation messages for NODE on SURFACE.
+v0.8 schemas describe wire wrapper objects that the IR unwraps
+\(`literalString' -> a literal), so for v0.8 only `required' is
+checked; v0.9 and v1.0 also check literal types."
+  (let* ((schema (a2ui--component-schema surface (a2ui--node-type node)))
+         (props (a2ui--node-props node))
+         (errors nil))
+    (dolist (name (plist-get schema :required))
+      (unless (assoc name props)
+        (push (format "missing required property %s" name) errors)))
+    (unless (equal (a2ui--surface-version surface) "v0.8")
+      (dolist (cell (plist-get schema :types))
+        (let* ((name (car cell))
+               (expected (cdr cell))
+               (form (cdr (assoc name props))))
+          (when form
+            (let ((literal (a2ui--literal-value form)))
+              (unless (eq literal 'dynamic)
+                (unless (a2ui--json-type-matches-p literal expected)
+                  (push (format "property %s has type %s, expected %s"
+                                name (or (a2ui--json-type literal) "unknown")
+                                (if (listp expected)
+                                    (string-join expected " or ")
+                                  expected))
+                        errors))))))))
+    (nreverse errors)))
+
+(defun a2ui--report-validation-errors (connection surface ids)
+  "Report validation errors of IDS on SURFACE to CONNECTION."
+  (dolist (id ids)
+    (let ((errors (gethash id (a2ui--surface-validation-errors surface))))
+      (when errors
+        (a2ui--report-error connection "VALIDATION_ERROR"
+                            (format "Component %s: %s" id
+                                    (string-join errors "; "))
+                            'validation)))))
 
 (defvar a2ui--registry (make-hash-table :test #'equal)
   "Component renderers keyed by (CATALOG . NAME).")
