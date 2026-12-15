@@ -2580,6 +2580,24 @@ keys are sorted deterministically so the choice is stable."
     (should-not (a2ui-a2a-event-envelopes conn (list :data "{not json")))
     (should (equal errors '("PARSE_ERROR")))))
 
+(ert-deftest a2ui-a2a-with-task-fields-omits-task-id ()
+  (let ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-task-id conn) "t1")
+    (setf (a2ui--connection-context-id conn) "c1")
+    (let ((message (a2ui--with-task-fields conn (list (cons "role" "user")))))
+      (should-not (a2ui--jget message "taskId"))
+      (should (equal (a2ui--jget message "contextId") "c1")))))
+
+(ert-deftest a2ui-a2a-terminal-status-clears-task-id ()
+  (let* ((conn (a2ui-test--conn))
+         (event (list :data
+                      (concat "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                              "{\"kind\":\"status-update\",\"taskId\":\"t1\",\"contextId\":\"c1\","
+                              "\"status\":{\"state\":\"completed\",\"message\":{\"parts\":[]}}}}"))))
+    (a2ui-a2a-event-envelopes conn event)
+    (should (equal (a2ui--connection-context-id conn) "c1"))
+    (should-not (a2ui--connection-task-id conn))))
+
 (ert-deftest a2ui-a2a-duplicate-envelopes-applied-once ()
   ;; A measured real reply repeats the same envelope byte for byte,
   ;; once in `status.message.parts' and once in `artifact.parts'.

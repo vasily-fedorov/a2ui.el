@@ -177,13 +177,11 @@ back to a text-only agent."
                          (a2ui--connection-version connection)))))))
 
 (defun a2ui--with-task-fields (connection message)
-  "Return MESSAGE extended with the task and context ids of CONNECTION."
+  "Return MESSAGE extended with the context id of CONNECTION.
+A2A continuation after a terminal task must carry the same contextId
+and no taskId: the server rejects a new message/send that names a
+completed task."
   (let ((message message))
-    (when (a2ui--connection-task-id connection)
-      (setq message
-            (append message
-                    (list (cons "taskId"
-                                (a2ui--connection-task-id connection))))))
     (when (a2ui--connection-context-id connection)
       (setq message
             (append message
@@ -527,6 +525,9 @@ The envelopes are those of CONNECTION."
           (setf (a2ui--connection-task-id connection) task-id))
         (when context-id
           (setf (a2ui--connection-context-id connection) context-id))
+        (let ((state (a2ui--jget (a2ui--jget result "status") "state")))
+          (when (member state '("completed" "failed" "canceled" "rejected"))
+            (setf (a2ui--connection-task-id connection) nil)))
         (a2ui-a2a-result-envelopes result)))
      ((seq-some (lambda (key) (a2ui--jhas payload key)) a2ui--envelope-keys)
       (list payload))
