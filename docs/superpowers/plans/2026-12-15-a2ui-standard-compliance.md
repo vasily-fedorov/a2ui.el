@@ -1,6 +1,6 @@
 # Standard Compliance (P1-P8) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Close the eight A2UI v1.0 compliance and interoperability gaps recorded in `task.md` (P1-P8).
 
@@ -34,7 +34,7 @@
 - Consumes: `a2ui-version-protocol-string`, `a2ui-version-protocol-strings` (already maps `"v0.9.1"` to `"v0.9.1"` and `"v1.0"` to `"1.0"`).
 - Produces: unchanged signature `(a2ui-get-client-capabilities &optional version)`; default list grows to four keys.
 
-- [ ] **Step 1: Update the failing expectation**
+- [x] **Step 1: Update the failing expectation**
 
 In `test/a2ui-test.el`, replace `a2ui-client-capabilities-all-versions` with:
 
@@ -45,12 +45,12 @@ In `test/a2ui-test.el`, replace `a2ui-client-capabilities-all-versions` with:
                  '("1.0" "v0.8" "v0.9" "v0.9.1"))))
 ```
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- [x] **Step 2: Run the test and confirm it fails**
 
 Run: `./test/run-tests.sh "a2ui-client-capabilities-all-versions"`
 Expected: FAIL; the actual sorted list lacks `"v0.9.1"`.
 
-- [ ] **Step 3: Implement the default version list**
+- [x] **Step 3: Implement the default version list**
 
 In `a2ui-core.el`, in `a2ui-get-client-capabilities`, change
 
@@ -64,12 +64,12 @@ to
     (versions (if version (list version) a2ui-known-versions)))
 ```
 
-- [ ] **Step 4: Run the test and the suite**
+- [x] **Step 4: Run the test and the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 240 tests, 240 results as expected, 0 unexpected`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add a2ui-core.el test/a2ui-test.el
@@ -87,7 +87,7 @@ git commit -m "fix(core): advertise v0.9.1 in default client capabilities"
 **Interfaces:**
 - Produces: `(a2ui--report-warning CONNECTION CODE MESSAGE)`; returns nil, appends `(TIME 'warning CODE MESSAGE)` to the connection log, never sets `last-error`, never calls `a2ui-on-error-functions`.
 
-- [ ] **Step 1: Replace the existing test with the warning expectation**
+- [x] **Step 1: Replace the existing test with the warning expectation**
 
 Replace `a2ui-unknown-envelope-is-reported` with:
 
@@ -105,12 +105,12 @@ Replace `a2ui-unknown-envelope-is-reported` with:
       (should (equal (nth 2 entry) "UNKNOWN_MESSAGE")))))
 ```
 
-- [ ] **Step 2: Run the test and confirm it fails**
+- [x] **Step 2: Run the test and confirm it fails**
 
 Run: `./test/run-tests.sh "a2ui-unknown-envelope-is-reported"`
 Expected: FAIL because the error hook is called and `last-error` is set.
 
-- [ ] **Step 3: Add the warning helper**
+- [x] **Step 3: Add the warning helper**
 
 In `a2ui-core.el`, immediately after `a2ui--report-error`, add:
 
@@ -125,7 +125,7 @@ never runs `a2ui-on-error-functions'."
   nil)
 ```
 
-- [ ] **Step 4: Make the unknown envelope a warning**
+- [x] **Step 4: Make the unknown envelope a warning**
 
 In `a2ui-handle-message`, replace the default branch
 
@@ -148,12 +148,12 @@ with
        nil))))
 ```
 
-- [ ] **Step 5: Run the suite**
+- [x] **Step 5: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 240 tests, 240 results as expected, 0 unexpected`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add a2ui-core.el test/a2ui-test.el
@@ -171,7 +171,7 @@ git commit -m "fix(core): report unknown envelopes as warnings, not errors"
 **Interfaces:**
 - Produces: `a2ui--with-task-fields` keeps adding `contextId` and never `taskId`; a terminal `result.status.state` in `completed`/`failed`/`canceled`/`rejected` sets `a2ui--connection-task-id` to nil.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `test/a2ui-test.el` near the other A2A plumbing tests:
 
@@ -195,12 +195,12 @@ Add to `test/a2ui-test.el` near the other A2A plumbing tests:
     (should-not (a2ui--connection-task-id conn))))
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-a2a-with-task-fields-omits-task-id\\|a2ui-a2a-terminal-status-clears-task-id"`
 Expected: first fails on `taskId` present; second fails on `task-id` still `"t1"`.
 
-- [ ] **Step 3: Stop sending taskId and clear it on terminal state**
+- [x] **Step 3: Stop sending taskId and clear it on terminal state**
 
 In `a2ui-transport-a2a.el`, change `a2ui--with-task-fields` to only carry `contextId`:
 
@@ -227,12 +227,12 @@ In `a2ui-a2a-event-envelopes`, in the `((a2ui--jhas payload "result") ...)` bran
             (setf (a2ui--connection-task-id connection) nil)))
 ```
 
-- [ ] **Step 4: Run the suite**
+- [x] **Step 4: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 242 tests, 242 results as expected, 0 unexpected`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add a2ui-transport-a2a.el test/a2ui-test.el
@@ -251,7 +251,7 @@ git commit -m "fix(a2a): drop taskId from message/send and clear it on terminal 
 **Interfaces:**
 - Produces: `(a2ui--log-frame CONNECTION KIND TEXT)`; log entry `(TIME KIND TEXT)` where KIND is `sent` or `received`. `a2ui-show-log` renders `TIME KIND TEXT` unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest a2ui-a2a-handle-event-logs-received-frame ()
@@ -277,12 +277,12 @@ git commit -m "fix(a2a): drop taskId from message/send and clear it on terminal 
       (should (equal (nth 2 entry) captured)))))
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-a2a-handle-event-logs-received-frame\\|a2ui-a2a-send-text-logs-sent-frame"`
 Expected: both fail because the log is nil.
 
-- [ ] **Step 3: Add the logging helper and call it**
+- [x] **Step 3: Add the logging helper and call it**
 
 In `a2ui-core.el`, after `a2ui--report-warning`, add:
 
@@ -320,12 +320,12 @@ Do the same in `a2ui-a2a-send-envelope` around its `a2ui-json-serialize` call, l
 
 Update the existing test `a2ui-a2a-activity-snapshot-ignores-foreign-types`: it asserts `(should-not (a2ui--connection-log conn))`, which is no longer true once every received frame is logged. Replace that assertion with one that checks the log carries no diagnostic for a foreign activity: the only entry is the `received` frame (no `error` or `warning` kind). Update its docstring to say "logs no diagnostic".
 
-- [ ] **Step 4: Run the suite**
+- [x] **Step 4: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 244 tests, 244 results as expected, 0 unexpected`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add a2ui-core.el a2ui-transport-a2a.el test/a2ui-test.el
@@ -344,7 +344,7 @@ git commit -m "fix(a2a): log sent and received wire frames in the protocol log"
 - Consumes: `a2ui--log-frame` from Task 4.
 - Produces: each outgoing MCP request logs one `sent` entry; each incoming parsed MCP message logs one `received` entry.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elisp
 (ert-deftest a2ui-mcp-dispatch-logs-received-frame ()
@@ -365,12 +365,12 @@ git commit -m "fix(a2a): log sent and received wire frames in the protocol log"
       (should (equal (nth 2 entry) (a2ui-json-serialize (car sent)))))))
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-mcp-dispatch-logs-received-frame\\|a2ui-mcp-call-logs-sent-frame"`
 Expected: both fail because the log is nil.
 
-- [ ] **Step 3: Log in the MCP call/notify/dispatch paths**
+- [x] **Step 3: Log in the MCP call/notify/dispatch paths**
 
 In `a2ui-mcp-dispatch`, at the beginning of the function (before `cond`), add:
 
@@ -396,12 +396,12 @@ In `a2ui--mcp-notify`, add at the top of the function:
   (a2ui--log-frame connection 'sent (a2ui-json-serialize notification))
 ```
 
-- [ ] **Step 4: Run the suite**
+- [x] **Step 4: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 246 tests, 246 results as expected, 0 unexpected`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add a2ui-transport-mcp.el test/a2ui-test.el
@@ -420,7 +420,7 @@ git commit -m "fix(mcp): log sent and received frames in the protocol log"
 **Interfaces:**
 - `a2ui-a2a-event-envelopes` returns nil for `RUN_STARTED`, `RUN_FINISHED`, and logs nothing for them.
 
-- [ ] **Step 1: Extend the existing test**
+- [x] **Step 1: Extend the existing test**
 
 In `a2ui-a2a-event-envelopes-raw-and-agui`, add:
 
@@ -429,7 +429,7 @@ In `a2ui-a2a-event-envelopes-raw-and-agui`, add:
                  conn (list :data "{\"type\":\"RUN_FINISHED\"}")))
 ```
 
-- [ ] **Step 2: Add the explicit branch**
+- [x] **Step 2: Add the explicit branch**
 
 In `a2ui-a2a-event-envelopes`, after the `RUN_STARTED` branch add:
 
@@ -440,16 +440,16 @@ In `a2ui-a2a-event-envelopes`, after the `RUN_STARTED` branch add:
       nil)
 ```
 
-- [ ] **Step 3: Update the AG-UI constructor docstring**
+- [x] **Step 3: Update the AG-UI constructor docstring**
 
 In `a2ui.el`, change the first two sentences of `a2ui-connect-agui`'s docstring to say that AG-UI streams agent events, the A2UI surface arrives as an `ACTIVITY_SNAPSHOT` activity of type `a2ui-surface` whose `content.a2ui_operations` holds the envelopes, and `CUSTOM` (`name: "a2ui"`) is accepted only as the legacy form. Keep the 404 note and the interactive spec unchanged.
 
-- [ ] **Step 4: Run the suite**
+- [x] **Step 4: Run the suite**
 
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 246 tests, 246 results as expected, 0 unexpected`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add a2ui.el a2ui-transport-a2a.el test/a2ui-test.el
@@ -472,7 +472,7 @@ git commit -m "docs(a2ui): document ACTIVITY_SNAPSHOT and handle RUN_FINISHED ex
   - activity store in connection options `:activities` (hash `messageId -> (list CONTENT)`, cons wrapper keeps an empty object distinct from absent).
   - `a2ui--a2a-snapshot-content (connection payload)` and `a2ui--a2a-delta-content (connection payload)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `test/a2ui-test.el`:
 
@@ -539,12 +539,12 @@ Add to `test/a2ui-test.el`:
       (should (equal (nth 2 entry) "ACTIVITY_DELTA_INVALID")))))
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-json-patch-applies-rfc6902-operations\\|a2ui-a2a-activity-delta"`
 Expected: FAIL with `void-function a2ui--json-patch-apply` and no envelopes for the delta.
 
-- [ ] **Step 3: Implement JSON Patch helpers in `a2ui-core.el`**
+- [x] **Step 3: Implement JSON Patch helpers in `a2ui-core.el`**
 
 Add near the JSON Pointer helpers (before `a2ui--resolve-path`):
 
@@ -709,7 +709,7 @@ Add near the JSON Pointer helpers (before `a2ui--resolve-path`):
       (setq doc (a2ui--json-patch-one doc operation)))))
 ```
 
-- [ ] **Step 4: Store activity content and apply deltas in `a2ui-transport-a2a.el`**
+- [x] **Step 4: Store activity content and apply deltas in `a2ui-transport-a2a.el`**
 
 Replace `a2ui--a2a-activity-applied-p` with the two functions below and update the `ACTIVITY_SNAPSHOT` / `ACTIVITY_DELTA` branches:
 
@@ -797,7 +797,7 @@ Update the two event branches in `a2ui-a2a-event-envelopes`:
 
 Keep all other branches of `a2ui-a2a-event-envelopes` unchanged.
 
-- [ ] **Step 5: Run the tests and the suite**
+- [x] **Step 5: Run the tests and the suite**
 
 Run: `./test/run-tests.sh "a2ui-json-patch-applies-rfc6902-operations\\|a2ui-a2a-activity-delta"`
 Expected: 3 tests pass.
@@ -805,7 +805,7 @@ Expected: 3 tests pass.
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 250 tests, 250 results as expected, 0 unexpected`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add a2ui-core.el a2ui-transport-a2a.el test/a2ui-test.el
@@ -831,7 +831,7 @@ git commit -m "feat(a2ui): apply ACTIVITY_DELTA as RFC 6902 JSON Patch"
   - `(a2ui--resolve-call-args value context surface)`.
   - `(a2ui-a2a-response-request connection envelope)` and `(a2ui-a2a-send-renderer-response connection envelope)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `test/a2ui-test.el`:
 
@@ -966,12 +966,12 @@ Add to `test/a2ui-test.el`:
                      (a2ui--jget envelope "rendererFunctionResponse"))))))
 ```
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-call-renderer-function\\|a2ui-agent-function-response\\|a2ui-a2a-response-request-shape"`
 Expected: FAIL with `void-function a2ui-register-function` / `a2ui--connection-response-sender` / unknown message warnings.
 
-- [ ] **Step 3: Add the response-sender slot and function registry to `a2ui-core.el`**
+- [x] **Step 3: Add the response-sender slot and function registry to `a2ui-core.el`**
 
 In `cl-defstruct (a2ui--connection ...)`, after `(send nil)` add:
 
@@ -1174,7 +1174,7 @@ VERSION is the negotiated protocol version."
       nil))))
 ```
 
-- [ ] **Step 4: Dispatch the two envelopes in `a2ui-handle-message`**
+- [x] **Step 4: Dispatch the two envelopes in `a2ui-handle-message`**
 
 In the `cond` that builds `envelope`, before the default, add:
 
@@ -1196,7 +1196,7 @@ In the `pcase` on `(car envelope)`, add before the default branch:
        (a2ui--handle-agent-function-response connection (cdr envelope)))
 ```
 
-- [ ] **Step 5: Add the A2A response sender and wire it in `a2ui-a2a-connect`**
+- [x] **Step 5: Add the A2A response sender and wire it in `a2ui-a2a-connect`**
 
 In `a2ui-transport-a2a.el`, after `a2ui-a2a-envelope-request`, add:
 
@@ -1245,7 +1245,7 @@ In `a2ui-a2a-connect`, after setting `a2ui--connection-send`, add:
               (a2ui-a2a-send-renderer-response connection envelope))))
 ```
 
-- [ ] **Step 6: Add the MCP response sender in `a2ui-mcp-connect`**
+- [x] **Step 6: Add the MCP response sender in `a2ui-mcp-connect`**
 
 After setting `a2ui--connection-send` in `a2ui-mcp-connect`, add:
 
@@ -1259,7 +1259,7 @@ After setting `a2ui--connection-send` in `a2ui-mcp-connect`, add:
                          (a2ui--jget envelope "rendererFunctionResponse"))))))
 ```
 
-- [ ] **Step 7: Run the tests and the suite**
+- [x] **Step 7: Run the tests and the suite**
 
 Run: `./test/run-tests.sh "a2ui-call-renderer-function\\|a2ui-agent-function-response\\|a2ui-a2a-response-request-shape"`
 Expected: all 7 pass.
@@ -1267,7 +1267,7 @@ Expected: all 7 pass.
 Run: `rm -f *.elc test/*.elc; ./test/run-tests.sh`
 Expected: `Ran 257 tests, 257 results as expected, 0 unexpected`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add a2ui-core.el a2ui-transport-a2a.el a2ui-transport-mcp.el test/a2ui-test.el
@@ -1293,7 +1293,7 @@ git commit -m "feat(a2ui): handle v1.0 rendererFunctionResponse RPC"
   - `(a2ui--handle-call-renderer-function ...)` irrelevant here; `a2ui--report-validation-errors (connection surface ids)` reports `VALIDATION_ERROR` per invalid id.
   - Renderer chrome: `⟪invalid: <id> (<type>): <reason>⟫`.
 
-- [ ] **Step 1: Add the compact schema table to `a2ui-core.el`**
+- [x] **Step 1: Add the compact schema table to `a2ui-core.el`**
 
 Insert this defconst after `a2ui-standard-catalog-ids` (before `a2ui--registry`). The table was derived from the official catalogs `specification/v0_8/json/standard_catalog_definition.json`, `catalogs/basic/v0_9/catalog.json` (same as v0_9_1), and `catalogs/basic/v1/catalog.json`; keys are strings so `assoc` works on parsed JSON values.
 
@@ -1359,7 +1359,7 @@ Insert this defconst after `a2ui-standard-catalog-ids` (before `a2ui--registry`)
   "Compact required/type schemas of the standard basic catalog per version.")
 ```
 
-- [ ] **Step 2: Write the four failing tests**
+- [x] **Step 2: Write the four failing tests**
 
 ```elisp
 (ert-deftest a2ui-validation-reports-missing-required-prop ()
@@ -1415,12 +1415,12 @@ Insert this defconst after `a2ui-standard-catalog-ids` (before `a2ui--registry`)
       (a2ui-unregister-component "Custom" "customcat"))))
 ```
 
-- [ ] **Step 3: Run the tests and confirm they fail**
+- [x] **Step 3: Run the tests and confirm they fail**
 
 Run: `./test/run-tests.sh "a2ui-validation-"`
 Expected: FAIL because no validation exists.
 
-- [ ] **Step 4: Add the surface slot and validation helpers to `a2ui-core.el`**
+- [x] **Step 4: Add the surface slot and validation helpers to `a2ui-core.el`**
 
 In `cl-defstruct (a2ui--surface ...)`, add:
 
@@ -1569,7 +1569,7 @@ In `a2ui--handle-update-components`, capture the changed list and report:
 
 In `a2ui--handle-create-surface`, capture the changed list from `a2ui--surface-set-components` and call `a2ui--report-validation-errors` before the `(list :surface surface :redraw id)`.
 
-- [ ] **Step 5: Render invalid components in `a2ui-render.el`**
+- [x] **Step 5: Render invalid components in `a2ui-render.el`**
 
 Do NOT clear `validation-errors` in `a2ui--render-surface`: the errors are computed when components arrive and must survive a redraw so the invalid chrome stays visible.
 
@@ -1585,7 +1585,7 @@ In `a2ui--render-node`, inside the `cond` after the `(null node)` branch and bef
          'help-echo (string-join errors "; "))))
 ```
 
-- [ ] **Step 6: Run the tests and the suite**
+- [x] **Step 6: Run the tests and the suite**
 
 Run: `./test/run-tests.sh "a2ui-validation-"`
 Expected: 4 tests pass.
@@ -1595,7 +1595,7 @@ Expected: `Ran 261 tests, 261 results as expected, 0 unexpected`.
 
 If an existing test fails because its fixture omits a required prop or has a wrong literal type, add the missing prop to that fixture (do not weaken validation and do not change unrelated assertions). Known fixtures that need a schema-required prop under the default v0.9 surface version while keeping the old prop the widget reads: `Slider` fixtures carry `maxValue` and need `"max"` added too (the widget still reads `maxValue`); the `ChoicePicker` options-only fixture needs `"value": []`; the empty-TextField typing fixture needs `"label": ""`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add a2ui-core.el a2ui-render.el test/a2ui-test.el
@@ -1612,7 +1612,7 @@ git commit -m "feat(a2ui): validate component props against catalog schemas"
 - Modify: `docs/testing.md`
 - Modify: `AGENTS.md`
 
-- [ ] **Step 1: Update the design spec**
+- [x] **Step 1: Update the design spec**
 
 In `docs/superpowers/specs/2026-12-12-a2ui-el-design.md`:
 - Lines 193-194 (`callRendererFunction` / `agentFunctionResponse`): state the real behaviour: registry `a2ui-register-function` with `allowed-callers`/`requires-user-activation`, catalogId checks, `rendererFunctionResponse` sent over A2A DataPart and MCP `a2ui_function_response`, AG-UI/file fail closed with a warning; `agentFunctionResponse` resolves pending renderer-initiated calls; `callAgentFunction` outgoing is not implemented (documented limitation).
@@ -1620,11 +1620,11 @@ In `docs/superpowers/specs/2026-12-12-a2ui-el-design.md`:
 - Add/adjust the A2A section (lines ~404, ~417): `params.message = {role, messageId, parts, contextId?}` (no `taskId`), terminal task clears `taskId`, and frames are logged.
 - Add short subsections or sentences for: schema validation (`VALIDATION_ERROR`, `⟪invalid: ...⟫`), `ACTIVITY_DELTA` JSON Patch, `ACTIVITY_SNAPSHOT` activity store, `RUN_FINISHED`.
 
-- [ ] **Step 2: Update README and testing docs**
+- [x] **Step 2: Update README and testing docs**
 
 In `README.org` add a Compatibility note (keep existing `=...=` markup): templates were covered earlier; add one sentence about v1.0 function RPC, schema validation and frame logging. In `docs/testing.md` update the test count from 240 to 261 and mention the new test groups (functions RPC, JSON Patch, validation, logging). In `AGENTS.md:30` change `240 tests` to `261 tests`.
 
-- [ ] **Step 3: Run the final gates**
+- [x] **Step 3: Run the final gates**
 
 Run:
 
@@ -1643,7 +1643,7 @@ rm -f *.elc test/*.elc
 
 Expected: `Ran 261 tests, 261 results as expected, 0 unexpected`; `grep -c` prints `261`; both compiles exit 0 with no output; no `.elc` left.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/superpowers/specs/2026-12-12-a2ui-el-design.md README.org docs/testing.md AGENTS.md
