@@ -565,6 +565,10 @@ The envelopes are those of CONNECTION."
         (when (stringp thread)
           (setf (a2ui--connection-context-id connection) thread)))
       nil)
+     ;; A finished run needs no action; the thread id was captured at
+     ;; RUN_STARTED and surfaces are already applied.
+     ((equal (a2ui--jget payload "type") "RUN_FINISHED")
+      nil)
      ((equal (a2ui--jget payload "type") "RUN_ERROR")
       (a2ui--report-error
        connection "RUN_ERROR"

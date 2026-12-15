@@ -168,10 +168,13 @@ VERSION forces a protocol version; NAME names the buffer."
 ;;;###autoload
 (defun a2ui-connect-agui (url &optional version name)
   "Connect to the AG-UI endpoint at URL and display its surfaces.
-AG-UI posts an agent run and streams events, one of which is a CUSTOM
-event carrying the A2UI envelope; it has no agent card, so VERSION
-defaults to `a2ui-default-version'.  Use this for an endpoint whose
-`/.well-known/agent-card.json' returns 404.  NAME names the buffer."
+AG-UI streams agent events; the A2UI surface arrives as an
+`ACTIVITY_SNAPSHOT' activity of type `a2ui-surface' whose
+`content.a2ui_operations' holds the envelopes.  CUSTOM events named
+\"a2ui\" are accepted only as the legacy form.  It has no agent card,
+so VERSION defaults to `a2ui-default-version'.  Use this for an
+endpoint whose `/.well-known/agent-card.json' returns 404.  NAME names
+the buffer."
   (interactive "sAG-UI endpoint URL: \nsProtocol version (empty for default): ")
   (let* ((version (and (stringp version) (not (string-empty-p version)) version))
          (connection (a2ui-a2a-connect url version name 'agui)))

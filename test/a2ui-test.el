@@ -2570,7 +2570,9 @@ keys are sorted deterministically so the choice is stable."
                         conn (list :data "{\"type\":\"CUSTOM\",\"name\":\"a2ui\",\"value\":{\"deleteSurface\":{\"surfaceId\":\"s\"}}}")))
                1))
     (should-not (a2ui-a2a-event-envelopes
-                 conn (list :data "{\"type\":\"RUN_STARTED\"}")))))
+                 conn (list :data "{\"type\":\"RUN_STARTED\"}")))
+    (should-not (a2ui-a2a-event-envelopes
+                 conn (list :data "{\"type\":\"RUN_FINISHED\"}")))))
 
 (ert-deftest a2ui-a2a-event-envelopes-bad-json ()
   (let* ((conn (a2ui-test--conn))
