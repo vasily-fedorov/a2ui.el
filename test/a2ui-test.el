@@ -4145,10 +4145,14 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
           (a2ui-register-component
            "Custom" (lambda (&rest _) nil) :catalog "customcat"
            :schema (a2ui-json-parse
-                    "{\"type\":\"object\",\"required\":[\"label\"],\"properties\":{\"label\":{\"type\":\"string\"}}}"))
+                    "{\"type\":\"object\",\"required\":[\"label\"],\"properties\":{\"label\":{\"type\":\"string\"},\"note\":{\"description\":\"free text\"}}}"))
           (setq a2ui--render-synchronously t)
           (a2ui-test--apply
            conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"customcat\",\"root\":\"root\"}}")
+          (setf (a2ui--connection-last-error conn) nil)
+          (a2ui-test--apply
+           conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Custom\",\"label\":\"ok\",\"note\":\"hi\"}]}}")
+          (should-not (a2ui--connection-last-error conn))
           (a2ui-test--apply
            conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Custom\"}]}}")
           (should (equal (plist-get (a2ui--connection-last-error conn) :code)

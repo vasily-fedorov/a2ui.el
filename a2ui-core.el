@@ -1354,6 +1354,7 @@ surface being rendered."
   "Return non-nil when VALUE matches EXPECTED JSON type name or list."
   (let ((actual (a2ui--json-type value)))
     (cond
+     ((null expected) t)
      ((stringp expected)
       (or (equal actual expected)
           (and (equal expected "number")
