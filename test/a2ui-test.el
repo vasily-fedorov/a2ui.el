@@ -3893,4 +3893,65 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
                         conn (funcall snapshot "true")))
                1))))
 
+(ert-deftest a2ui-json-patch-applies-rfc6902-operations ()
+  (let ((doc (a2ui-json-parse
+              "{\"a\":{\"b\":1},\"items\":[{\"name\":\"x\"},{\"name\":\"y\"}]}")))
+    (should (equal (a2ui--jget
+                    (a2ui--json-patch-apply
+                     doc
+                     (a2ui-json-parse
+                      "[{\"op\":\"add\",\"path\":\"/a/c\",\"value\":2},{\"op\":\"replace\",\"path\":\"/a/b\",\"value\":9},{\"op\":\"remove\",\"path\":\"/a/c\"}]"))
+                    "a")
+                   (a2ui-json-parse "{\"b\":9}")))
+    (let ((patched (a2ui--json-patch-apply
+                    doc
+                    (a2ui-json-parse
+                     "[{\"op\":\"add\",\"path\":\"/items/-\",\"value\":{\"name\":\"z\"}},{\"op\":\"copy\",\"from\":\"/a/b\",\"path\":\"/copied\"},{\"op\":\"move\",\"from\":\"/items/0\",\"path\":\"/items/1\"}]"))))
+      (should (= (length (a2ui--jget patched "items")) 3))
+      (should (equal (a2ui--jget patched "copied") 1))
+      (should (equal (a2ui--jget (aref (a2ui--jget patched "items") 1) "name") "x")))
+    (should-error (a2ui--json-patch-apply
+                   doc
+                   (a2ui-json-parse "[{\"op\":\"test\",\"path\":\"/a/b\",\"value\":5}]")))))
+
+(ert-deftest a2ui-a2a-activity-delta-applies-patch ()
+  (let* ((conn (a2ui-test--conn))
+         (snapshot (list :data (concat
+                                "{\"type\":\"ACTIVITY_SNAPSHOT\",\"messageId\":\"m1\","
+                                "\"activityType\":\"a2ui-surface\",\"content\":{\"a2ui_operations\":["
+                                "{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s1\"}}]}}"
+                                )))
+         (delta (list :data (concat
+                             "{\"type\":\"ACTIVITY_DELTA\",\"messageId\":\"m1\","
+                             "\"activityType\":\"a2ui-surface\",\"patch\":["
+                             "{\"op\":\"add\",\"path\":\"/a2ui_operations/-\",\"value\":"
+                             "{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s2\"}}}]}"))))
+    (should (= (length (a2ui-a2a-event-envelopes conn snapshot)) 1))
+    (let ((envelopes (a2ui-a2a-event-envelopes conn delta)))
+      (should (= (length envelopes) 2))
+      (should (equal (a2ui--jget (a2ui--jget (nth 1 envelopes) "deleteSurface")
+                                 "surfaceId")
+                     "s2")))))
+
+(ert-deftest a2ui-a2a-activity-delta-unknown-message-warns ()
+  (let* ((conn (a2ui-test--conn))
+         (delta (list :data
+                      "{\"type\":\"ACTIVITY_DELTA\",\"messageId\":\"nope\",\"activityType\":\"a2ui-surface\",\"patch\":[]}")))
+    (should-not (a2ui-a2a-event-envelopes conn delta))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'warning))
+      (should (equal (nth 2 entry) "ACTIVITY_DELTA_UNKNOWN")))))
+
+(ert-deftest a2ui-a2a-activity-delta-invalid-patch-warns ()
+  (let* ((conn (a2ui-test--conn))
+         (snapshot (list :data
+                         "{\"type\":\"ACTIVITY_SNAPSHOT\",\"messageId\":\"m1\",\"activityType\":\"a2ui-surface\",\"content\":{\"a2ui_operations\":[]}}"))
+         (delta (list :data
+                      "{\"type\":\"ACTIVITY_DELTA\",\"messageId\":\"m1\",\"activityType\":\"a2ui-surface\",\"patch\":[{\"op\":\"bogus\",\"path\":\"/x\"}]}")))
+    (a2ui-a2a-event-envelopes conn snapshot)
+    (should-not (a2ui-a2a-event-envelopes conn delta))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'warning))
+      (should (equal (nth 2 entry) "ACTIVITY_DELTA_INVALID")))))
+
 (provide 'a2ui-test)

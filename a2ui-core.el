@@ -260,6 +260,167 @@ Deleting the root yields `a2ui--null'."
                       node)))))
        (t node)))))
 
+;;; JSON Patch (RFC 6902)
+
+(defun a2ui--json-patch-lookup (document tokens)
+  "Return (t . VALUE) for TOKENS in DOCUMENT, or nil when absent."
+  (if (null tokens)
+      (cons t document)
+    (let ((token (car tokens))
+          (rest (cdr tokens)))
+      (cond
+       ((vectorp document)
+        (let ((index (a2ui--ptr-index token)))
+          (and index (< index (length document))
+               (a2ui--json-patch-lookup (aref document index) rest))))
+       ((a2ui--jobject-p document)
+        (let ((cell (assoc token document)))
+          (and cell (a2ui--json-patch-lookup (cdr cell) rest))))
+       (t nil)))))
+
+(defun a2ui--json-patch-value (document tokens)
+  "Return the value at TOKENS in DOCUMENT; signal when absent."
+  (let ((found (a2ui--json-patch-lookup document tokens)))
+    (unless found
+      (error "JSON Patch: path not found: %S" tokens))
+    (cdr found)))
+
+(defun a2ui--json-patch-add (document tokens value)
+  "Return DOCUMENT with VALUE added at TOKENS."
+  (if (null tokens)
+      value
+    (let ((token (car tokens))
+          (rest (cdr tokens)))
+      (cond
+       ((vectorp document)
+        (let* ((length (length document))
+               (index (if (equal token "-") length (a2ui--ptr-index token))))
+          (unless (and index (<= index length))
+            (error "JSON Patch: bad array index: %s" token))
+          (if (null rest)
+              (vconcat (cl-subseq document 0 index)
+                       (vector value)
+                       (cl-subseq document index))
+            (let ((copy (copy-sequence document)))
+              (aset copy index
+                    (a2ui--json-patch-add (aref document index) rest value))
+              copy))))
+       ((a2ui--jobject-p document)
+        (if (null rest)
+            (let ((cell (assoc token document)))
+              (if cell
+                  (mapcar (lambda (each)
+                            (if (eq each cell) (cons token value) each))
+                          document)
+                (append document (list (cons token value)))))
+          (let ((cell (assoc token document)))
+            (unless cell
+              (error "JSON Patch: path not found: %s" token))
+            (mapcar (lambda (each)
+                      (if (eq each cell)
+                          (cons token
+                                (a2ui--json-patch-add (cdr each) rest value))
+                        each))
+                    document))))
+       (t (error "JSON Patch: cannot add into %S" document))))))
+
+(defun a2ui--json-patch-remove (document tokens)
+  "Return DOCUMENT with the value at TOKENS removed."
+  (if (null tokens)
+      (error "JSON Patch: cannot remove the root")
+    (let ((token (car tokens))
+          (rest (cdr tokens)))
+      (cond
+       ((vectorp document)
+        (let ((index (a2ui--ptr-index token)))
+          (unless (and index (< index (length document)))
+            (error "JSON Patch: path not found: %s" token))
+          (if (null rest)
+              (vconcat (cl-subseq document 0 index)
+                       (cl-subseq document (1+ index)))
+            (let ((copy (copy-sequence document)))
+              (aset copy index
+                    (a2ui--json-patch-remove (aref document index) rest))
+              copy))))
+       ((a2ui--jobject-p document)
+        (let ((cell (assoc token document)))
+          (unless cell
+            (error "JSON Patch: path not found: %s" token))
+          (if (null rest)
+              (seq-remove (lambda (each) (eq each cell)) document)
+            (mapcar (lambda (each)
+                      (if (eq each cell)
+                          (cons token
+                                (a2ui--json-patch-remove (cdr each) rest))
+                        each))
+                    document))))
+       (t (error "JSON Patch: cannot remove from %S" document))))))
+
+(defun a2ui--json-patch-replace (document tokens value)
+  "Return DOCUMENT with VALUE replacing the value at TOKENS."
+  (if (null tokens)
+      value
+    (let ((token (car tokens))
+          (rest (cdr tokens)))
+      (cond
+       ((vectorp document)
+        (let ((index (a2ui--ptr-index token)))
+          (unless (and index (< index (length document)))
+            (error "JSON Patch: path not found: %s" token))
+          (if (null rest)
+              (let ((copy (copy-sequence document)))
+                (aset copy index value)
+                copy)
+            (let ((copy (copy-sequence document)))
+              (aset copy index
+                    (a2ui--json-patch-replace (aref document index) rest value))
+              copy))))
+       ((a2ui--jobject-p document)
+        (let ((cell (assoc token document)))
+          (unless cell
+            (error "JSON Patch: path not found: %s" token))
+          (if (null rest)
+              (mapcar (lambda (each)
+                        (if (eq each cell) (cons token value) each))
+                      document)
+            (mapcar (lambda (each)
+                      (if (eq each cell)
+                          (cons token
+                                (a2ui--json-patch-replace (cdr each) rest value))
+                        each))
+                    document))))
+       (t (error "JSON Patch: cannot replace in %S" document))))))
+
+(defun a2ui--json-patch-one (document operation)
+  "Apply one RFC 6902 JSON Patch OPERATION to DOCUMENT."
+  (let* ((op (a2ui--jget operation "op"))
+         (path (a2ui--ptr-parse (a2ui--jget operation "path")))
+         (value (a2ui--jget operation "value")))
+    (cond
+     ((equal op "add") (a2ui--json-patch-add document path value))
+     ((equal op "remove") (a2ui--json-patch-remove document path))
+     ((equal op "replace") (a2ui--json-patch-replace document path value))
+     ((equal op "move")
+      (let* ((from (a2ui--ptr-parse (a2ui--jget operation "from")))
+             (moved (a2ui--json-patch-value document from))
+             (without (a2ui--json-patch-remove document from)))
+        (a2ui--json-patch-add without path moved)))
+     ((equal op "copy")
+      (let* ((from (a2ui--ptr-parse (a2ui--jget operation "from")))
+             (copied (a2ui--json-patch-value document from)))
+        (a2ui--json-patch-add document path copied)))
+     ((equal op "test")
+      (unless (equal (a2ui--json-patch-value document path) value)
+        (error "JSON Patch: test failed at %S" path))
+      document)
+     (t (error "JSON Patch: unknown op %S" op)))))
+
+(defun a2ui--json-patch-apply (document patch)
+  "Apply RFC 6902 JSON PATCH array to DOCUMENT and return the result."
+  (let ((doc document))
+    (dolist (operation (append patch nil) doc)
+      (setq doc (a2ui--json-patch-one doc operation)))))
+
 ;;; Data model operations
 ;;
 ;; v0.8 sends `dataModelUpdate' with an adjacency list of typed values

@@ -472,28 +472,59 @@ ever arrive for it."
                                 :text-buffer state)
                      :text-open (and open t)))))
 
-(defun a2ui--a2a-activity-applied-p (connection payload)
-  "Return non-nil when the activity snapshot PAYLOAD must be applied.
-AG-UI defaults `replace' to true; when PAYLOAD carries `replace' false
-and its `messageId' was already applied on CONNECTION, the snapshot is
-ignored.  The ids live in the connection options, next to the envelope
-deduplication table, and survive a turn because the snapshot describes
-the thread's activity, not one run."
-  (let* ((id (a2ui--jget payload "messageId"))
-         (replace (a2ui--jget payload "replace"))
-         (activities (plist-get (a2ui--connection-options connection)
-                                :activities)))
+(defun a2ui--a2a-activities (connection)
+  "Return the activity store of CONNECTION, creating it."
+  (let ((activities (plist-get (a2ui--connection-options connection)
+                               :activities)))
     (unless (hash-table-p activities)
       (setq activities (make-hash-table :test #'equal))
       (setf (a2ui--connection-options connection)
             (plist-put (a2ui--connection-options connection)
                        :activities activities)))
+    activities))
+
+(defun a2ui--a2a-snapshot-content (connection payload)
+  "Store and return the content of snapshot PAYLOAD, or nil when ignored.
+AG-UI defaults `replace' to true; when it is false and `messageId'
+was already applied, the snapshot is ignored."
+  (let* ((id (a2ui--jget payload "messageId"))
+         (replace (a2ui--jget payload "replace"))
+         (activities (a2ui--a2a-activities connection))
+         (content (a2ui--jget payload "content")))
     ;; JSON false parses to `a2ui--false', not nil, so `eq' must be used.
-    (if (and (eq replace a2ui--false) (gethash id activities))
-        nil
+    (unless (and (eq replace a2ui--false)
+                 (stringp id)
+                 (gethash id activities))
       (when (stringp id)
-        (puthash id t activities))
-      t)))
+        (puthash id (list content) activities))
+      content)))
+
+(defun a2ui--a2a-delta-content (connection payload)
+  "Apply the JSON Patch of ACTIVITY_DELTA PAYLOAD and return the content.
+Return nil and log a warning when the delta cannot be applied."
+  (let* ((id (a2ui--jget payload "messageId"))
+         (activities (a2ui--a2a-activities connection))
+         (slot (and (stringp id) (gethash id activities)))
+         (patch (a2ui--jget payload "patch")))
+    (cond
+     ((null slot)
+      (a2ui--report-warning connection "ACTIVITY_DELTA_UNKNOWN"
+                            (format "ACTIVITY_DELTA for unknown messageId %s"
+                                    id))
+      nil)
+     ((not (vectorp patch))
+      (a2ui--report-warning connection "ACTIVITY_DELTA_INVALID"
+                            (format "ACTIVITY_DELTA %s has no patch array" id))
+      nil)
+     (t
+      (condition-case err
+          (let ((updated (a2ui--json-patch-apply (car slot) patch)))
+            (puthash id (list updated) activities)
+            updated)
+        (error
+         (a2ui--report-warning connection "ACTIVITY_DELTA_INVALID"
+                               (error-message-string err))
+         nil))))))
 
 (defun a2ui-a2a-event-envelopes (connection event)
   "Return the A2UI envelopes carried by one SSE EVENT.
@@ -547,16 +578,23 @@ The envelopes are those of CONNECTION."
        ((not (equal (a2ui--jget payload "activityType")
                     a2ui-a2a-agui-surface-activity))
         nil)
-       ((not (a2ui--a2a-activity-applied-p connection payload))
-        nil)
        (t
-        (let ((operations (a2ui--jget (a2ui--jget payload "content")
-                                      "a2ui_operations")))
+        (let ((operations (a2ui--jget
+                           (a2ui--a2a-snapshot-content connection payload)
+                           "a2ui_operations")))
           (when (vectorp operations)
             (seq-filter #'a2ui--jobject-p (append operations nil)))))))
-     ;; ACTIVITY_DELTA is out of scope: the demo does not use it.
      ((equal (a2ui--jget payload "type") "ACTIVITY_DELTA")
-      nil)
+      (cond
+       ((not (equal (a2ui--jget payload "activityType")
+                    a2ui-a2a-agui-surface-activity))
+        nil)
+       (t
+        (let ((operations (a2ui--jget
+                           (a2ui--a2a-delta-content connection payload)
+                           "a2ui_operations")))
+          (when (vectorp operations)
+            (seq-filter #'a2ui--jobject-p (append operations nil)))))))
      ;; AG-UI run lifecycle.  The thread id must be captured or the next
      ;; turn starts a fresh conversation; a failed run must be reported
      ;; or the user sees an empty surface and no reason for it.
