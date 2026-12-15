@@ -505,6 +505,42 @@
     (should (equal (a2ui--surface-data surface) (a2ui-json-parse "{\"a\":{\"b\":5}}")))
     (should-not (a2ui-set-data-value "/a/b" 5 surface))))
 
+(ert-deftest a2ui-surface-revision-tracks-changes ()
+  (let* ((conn (a2ui-test--conn))
+         (surface (a2ui--surface-ensure conn "s" "v1.0"))
+         (start (a2ui--surface-revision surface)))
+    (a2ui--surface-touch surface)
+    (should (= (a2ui--surface-revision surface) (1+ start)))
+    (a2ui--surface-set-components
+     surface
+     (a2ui-json-parse "[{\"id\":\"root\",\"component\":\"Text\",\"text\":\"hi\"}]")
+     "v1.0")
+    (should (= (a2ui--surface-revision surface) (+ start 2)))
+    (a2ui--surface-apply-ops surface (list (list 'set "/x" 1)))
+    (should (= (a2ui--surface-revision surface) (+ start 3)))))
+
+(ert-deftest a2ui-node-accessors-resolve-values ()
+  (let* ((node (a2ui--normalize-component
+                "v1.0"
+                (a2ui-json-parse
+                 "{\"id\":\"t\",\"component\":\"Text\",\"text\":{\"path\":\"/name\"},\"n\":5}")))
+         (surface (a2ui-test--surface (a2ui-json-parse "{\"name\":\"Ada\"}"))))
+    (should (equal (a2ui-node-prop node "text") '(:path "/name")))
+    (should (equal (a2ui-node-value node "text" nil surface) "Ada"))
+    (should (equal (a2ui-node-string node "n" nil surface) "5"))
+    (should-not (a2ui-node-string node "missing" nil surface))))
+
+(ert-deftest a2ui-write-value-touches-and-requests-redraw ()
+  (let* ((surface (a2ui-test--surface nil))
+         (asked nil)
+         (a2ui--request-redraw-function (lambda (s) (setq asked s))))
+    (should (a2ui-write-value "/name" "Ada" surface))
+    (should (eq asked surface))
+    (should (= (a2ui--surface-revision surface) 1))
+    (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name") "Ada"))
+    (should-not (a2ui-write-value "/name" "Ada" surface))
+    (should (= (a2ui--surface-revision surface) 1))))
+
 
 ;;; Component registry
 

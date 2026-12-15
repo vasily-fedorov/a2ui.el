@@ -709,7 +709,8 @@ returns nil for static children."
   (validation-errors (make-hash-table :test #'equal))
   (pending nil)
   (section nil)
-  (generation 0))
+  (generation 0)
+  (revision 0))
 
 (cl-defstruct (a2ui--connection (:constructor a2ui--make-connection))
   "One client connection and everything rendered from it."
@@ -823,6 +824,13 @@ createSurface may still arrive."
               (append (a2ui--connection-surface-order connection) (list id)))
         surface)))
 
+(defun a2ui--surface-touch (surface)
+  "Bump SURFACE revision so its VUI subtree renders again.
+Return the new revision."
+  (setf (a2ui--surface-revision surface)
+        (1+ (or (a2ui--surface-revision surface) 0)))
+  (a2ui--surface-revision surface))
+
 (defun a2ui--surface-sample (surface)
   "Return a hash of component id to (TYPE . PROPS) for SURFACE."
   (let ((sample (make-hash-table :test #'equal)))
@@ -851,7 +859,10 @@ patch only those regions."
           (unless (equal (gethash id before)
                          (cons (a2ui--node-type node) (a2ui--node-props node)))
             (push id changed)))))
-    (nreverse changed)))
+    (let ((result (nreverse changed)))
+      (when result
+        (a2ui--surface-touch surface))
+      result)))
 
 (defun a2ui--surface-apply-ops (surface ops)
   "Apply data OPS to SURFACE; return non-nil when the data changed."
@@ -860,6 +871,7 @@ patch only those regions."
     (if (equal old new)
         nil
       (setf (a2ui--surface-data surface) new)
+      (a2ui--surface-touch surface)
       t)))
 
 (defun a2ui--handle-create-surface (connection payload version)
@@ -893,6 +905,7 @@ CONNECTION is the connection the PAYLOAD arrived on."
           (let ((changed (a2ui--surface-set-components
                           surface (a2ui--jget payload "components") version)))
             (a2ui--report-validation-errors connection surface changed)))
+        (a2ui--surface-touch surface)
         (list :surface surface :redraw id))))))
 
 (defun a2ui--handle-update-components (connection payload version)
@@ -1078,6 +1091,29 @@ flag, which is what DynamicBoolean coercion requires."
         (a2ui--jget result "valid")
       result)))
 
+(defun a2ui-node-prop (node prop)
+  "Return the normalized property PROP of NODE, or nil."
+  (a2ui--node-prop node prop))
+
+(defun a2ui-node-value (node prop &optional context-path surface)
+  "Resolve PROP of NODE against CONTEXT-PATH and SURFACE."
+  (a2ui-resolve-value (a2ui-node-prop node prop) context-path
+                      (or surface a2ui--current-surface)))
+
+(defun a2ui-node-string (node prop &optional context-path surface)
+  "Resolve PROP of NODE to a string, or nil when it is absent."
+  (let ((value (a2ui-node-value node prop context-path surface)))
+    (cond ((null value) nil)
+          ((stringp value) value)
+          ((eq value t) "true")
+          ((eq value a2ui--false) "false")
+          ((eq value a2ui--null) "")
+          ((vectorp value)
+           (mapconcat (lambda (each) (format "%s" each))
+                      (append value nil) ", "))
+          ((listp value) (a2ui-json-serialize value))
+          (t (format "%s" value)))))
+
 (defun a2ui--collect-bindings (value context-path into)
   "Return INTO extended with the path bindings of VALUE.
 Each binding is a (PTR . CONTEXT-PATH) pair.  The accumulator is
@@ -1209,6 +1245,18 @@ surface being rendered."
          (new (a2ui--ptr-set old path value)))
     (unless (equal old new)
       (setf (a2ui--surface-data surface) new)
+      t)))
+
+(defvar a2ui--request-redraw-function #'ignore
+  "Function called with SURFACE after a value write changed the model.")
+
+(defun a2ui-write-value (path value &optional surface)
+  "Set VALUE at PATH on SURFACE and request a redraw when it changed.
+Return non-nil when the data model changed."
+  (let ((surface (or surface (a2ui--surface-current))))
+    (when (a2ui-set-data-value path value surface)
+      (a2ui--surface-touch surface)
+      (funcall a2ui--request-redraw-function surface)
       t)))
 
 ;;; Component registry (Plugin API)
