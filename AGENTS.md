@@ -7,15 +7,17 @@ Instructions for anyone, human or agent, working in this repository.
 `a2ui.el` is a native A2UI client and renderer for GNU Emacs 30.1+: it
 connects directly to A2A servers (JSON-RPC over HTTP/SSE), AG-UI
 endpoints, and MCP servers (stdio, Streamable HTTP), and renders the
-generative interfaces they send.  No wrapper servers, no third-party
-Emacs packages; the only external process is `curl`.
+generative interfaces they send through VUI.  No wrapper servers; the
+only external process is `curl`.
 
 ## Environment
 
 - GNU Emacs **30.1 or newer** is required (this machine has 30.2). Ubuntu's
-  packaged 29.3 cannot run the code: it lacks the native-JSON behaviour and
-  the `widget.el` fixes the renderer depends on. Do not "make it work on
-  29" - that is out of scope.
+  packaged 29.3 cannot run the code: it lacks the native-JSON behaviour the
+  renderer depends on. Do not "make it work on 29" - that is out of scope.
+- `vui.el` **1.4.0** is a `Package-Requires` dependency. Batch tests and the
+  compile gate load it from a checkout at `$VUI_DIR` (default
+  `/tmp/vui-el`); set `VUI_DIR` to your own checkout if it lives elsewhere.
 - `curl` must be on `PATH`; the transports spawn it.
 - `origin` is `https://github.com/vasily-fedorov/emacs-a2ui` and the
   public branch is `main` (the local branch may be named
@@ -27,15 +29,17 @@ Emacs packages; the only external process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (261 tests, offline, no process or socket except the one
-# documented closed-port failure test).
+# Unit tests (278 tests, offline, no process or socket except the one
+# documented closed-port failure test).  The runner defaults VUI_DIR
+# to /tmp/vui-el.
 ./test/run-tests.sh
 
 # One group: the argument is an ERT selector, a regexp on test names.
 ./test/run-tests.sh "a2ui-mcp-"
 
 # Compilation gate: zero warnings, not merely zero errors.
-emacs --batch -Q -L . \
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+emacs --batch -Q -L . -L "$VUI_DIR" \
   --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
      a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
@@ -69,6 +73,10 @@ root and in `test/` and rerun.
   its prose in `result.history` (agent role); `result.artifact` and
   `result.status.message` are the streaming shapes.** The result helpers
   read both; keep them in step when editing the result path.
+- **VUI renders asynchronously by default** after `vui-render-delay`.
+  Batch tests set `a2ui--render-synchronously` and call `vui-flush-sync`
+  (also triggered by the synchronous paths) before asserting on buffer
+  text; otherwise the render has not run yet.
 
 ## Live stands
 
@@ -114,7 +122,8 @@ uv run --with 'mcp<2' python -m server --transport stdio
 - Commit per logical change with a message in the existing style
   (`feat(area): …`, `fix(area): …`, `docs: …`, `test(e2e): …`).
 - Do not reformat or restructure unrelated code while fixing a defect, and
-  do not add a dependency: the package targets Emacs built-ins plus `curl`.
+  do not add a new dependency: the package targets Emacs built-ins,
+  `vui.el` 1.4.0, and `curl`.
 
 ## Where to look
 
@@ -122,12 +131,12 @@ uv run --with 'mcp<2' python -m server --transport stdio
 |---|---|
 | how to install, connect and use it | `README.org` |
 | protocol messages, version detection, data model, registry | `a2ui-core.el` |
-| surfaces, regions, incremental patching, focus | `a2ui-render.el` |
+| surfaces, VUI tree, keyed components, focus | `a2ui-render.el` |
 | a widget's appearance or behaviour | `a2ui-widgets.el` |
 | A2A and AG-UI wire format, SSE framing, capabilities metadata | `a2ui-transport-a2a.el` |
 | MCP handshake, tool calls, resource templates | `a2ui-transport-mcp.el` |
 | user-facing commands and key bindings | `a2ui.el` |
 | how to test, and what is not covered | `docs/testing.md` |
 | what was measured end to end | `docs/e2e-report.md` |
-| why a list template keys regions by instance | `docs/templates.md` |
+| why a list template keys vnodes by iterator path | `docs/templates.md` |
 | v1.0 renderer functions, schema validation, JSON Patch, frame logging | `docs/superpowers/specs/2026-12-15-a2ui-standard-compliance-design.md` |

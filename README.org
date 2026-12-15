@@ -4,9 +4,9 @@
 
 A2UI (Agent-to-User Interface) renders generative interfaces from a JSON
 stream.  =a2ui.el= connects Emacs directly to A2UI servers over A2A
-(HTTP/SSE) or MCP (stdio / Streamable HTTP) and renders surfaces with
-=widget.el=.  No wrapper servers, no external Emacs packages; the only
-external process is =curl=.
+(HTTP/SSE) or MCP (stdio / Streamable HTTP).  It renders surfaces with
+=vui.el=, which is declared in =Package-Requires=; install it from MELPA
+or your package manager.  The only external process is =curl=.
 
 * Installation
 
@@ -26,6 +26,7 @@ entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
 
 - GNU Emacs 30.1 or newer, built with native JSON.  The standard Ubuntu
   package is 29.x and will not do.
+- =vui.el= 1.4.0 (declared in =Package-Requires=).
 - The system =curl= binary.
 
 * File layout
@@ -33,7 +34,7 @@ entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
 | File                     | Purpose                                           |
 |--------------------------+---------------------------------------------------|
 | =a2ui-core.el=           | protocol core: surfaces, data model, registry, actions |
-| =a2ui-render.el=         | buffer, =a2ui-mode=, regions, diffing, focus      |
+| =a2ui-render.el=         | buffer, =a2ui-mode=, VUI tree, keyed components   |
 | =a2ui-widgets.el=        | standard catalog and =a2ui-extensions=            |
 | =a2ui-transport-a2a.el=  | A2A JSON-RPC over HTTP/SSE, raw and AG-UI SSE     |
 | =a2ui-transport-mcp.el=  | MCP over stdio and Streamable HTTP                |
@@ -131,15 +132,18 @@ the shared lookup is not consulted.
 
 * Writing a widget package
 
+A renderer is called as =(RENDER-FN COMP-DEF CONTEXT-PATH SURFACE)= and
+returns a VUI vnode, a list of vnodes, or =nil=.  =CONTEXT-PATH= is the
+iterator path of the instance being rendered.
+
 #+begin_src elisp
   (require 'a2ui)
 
   (defun my-widget-render (comp-def context-path surface)
-    "Render COMP-DEF; CONTEXT-PATH is the enclosing list path."
-    (a2ui--insert-chrome "my widget: ")
-    (a2ui--insert-chrome
-     (format "%s" (a2ui-resolve-value
-                   (a2ui--node-prop comp-def "title") context-path surface))))
+    "Return a VUI vnode for COMP-DEF."
+    (vui-hstack :spacing 1
+      (vui-text "my widget: " :face 'a2ui-body)
+      (vui-text (or (a2ui-node-string comp-def "title" context-path surface) ""))))
 
   (a2ui-register-component "MyWidget" #'my-widget-render
                            :catalog "my-catalog"
@@ -149,6 +153,41 @@ the shared lookup is not consulted.
   ;; Advertise it to servers.
   (a2ui-get-client-capabilities "v1.0")
 #+end_src
+
+Local UI state lives in a VUI stateful component, mounted from the
+A2UI renderer:
+
+#+begin_src elisp
+  (vui-defcomponent my-counter ()
+    "A stateful VUI component."
+    :state ((count 0))
+    :render
+    (vui-button (format "count: %d" count)
+                :key 'inc
+                :on-click (lambda () (vui-set-state :count #'1+))))
+
+  (defun my-counter-render (_comp-def _context-path _surface)
+    "Return the stateful component vnode."
+    (vui-component 'my-counter :key 'counter))
+
+  (a2ui-register-component "MyCounter" #'my-counter-render)
+#+end_src
+
+The public helpers available to renderers are:
+
+- =a2ui-node-prop= takes =(NODE PROP)= and returns the normalized
+  property value.
+- =a2ui-node-value= takes =(NODE PROP &optional CONTEXT-PATH SURFACE)=
+  and returns the property resolved against the data model.
+- =a2ui-node-string= takes =(NODE PROP &optional CONTEXT-PATH SURFACE)=
+  and returns the resolved property as a string, or =nil= when absent.
+- =a2ui-render-child= takes =(CHILD-ID &optional CONTEXT-PATH)= and
+  returns the vnode for a child component.
+- =a2ui-render-children= takes =(NODE PROP &optional CONTEXT-PATH)= and
+  returns a list of child vnodes, including template instances.
+- =a2ui-write-value= takes =(PATH VALUE &optional SURFACE)=, sets a
+  data-model value, requests a redraw and returns non-nil when it
+  changed.
 
 Components registered with a schema appear in =inlineCatalogs=; servers
 that declare =acceptsInlineCatalogs= can then use them.
@@ -205,7 +244,8 @@ answered with =INVALID_FUNCTION_CALL=; an error in the handler becomes
   slot of a new run in the same thread, with an empty =messages= array.
 - =List= and =Row= templates follow per-item updates.  Each rendered
   instance is keyed by its component id, iterator path and container,
-  so a later =updateDataModel= for one item repaints that item only; a
+  and mounted under a VUI key of surface id, generation and instance;
+  a later =updateDataModel= for one item repaints that item only, a
   change to the array itself repaints the container.  See
   =docs/templates.md=.
 - v1.0 renderer functions are registered with =a2ui-register-function=
@@ -239,8 +279,9 @@ answered with =INVALID_FUNCTION_CALL=; an error in the handler becomes
   ./test/run-tests.sh "a2ui-ptr" # one group
 #+end_src
 
-See =docs/testing.md= for the compilation gate, the live stands and what
-the suite deliberately does not cover, and =docs/e2e-report.md= for the
+The runner loads =vui.el= from =VUI_DIR= (default =/tmp/vui-el=).  See
+=docs/testing.md= for the compilation gate, the live stands and what the
+suite deliberately does not cover, and =docs/e2e-report.md= for the
 measured end-to-end results.
 
 * License

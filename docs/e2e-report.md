@@ -13,6 +13,7 @@ the row says SKIP and quotes the failure.
 | 3. MCP server | `samples/community/mcp/a2ui-over-mcp-recipe` | `a2ui-connect-mcp` over stdio | **PASS** | `mcp<2` required; form and card both render |
 | 4. Scripted E2E agent | `e2e/agents/python` on :10010 | `./test/e2e/run-a2a-stand.sh` | **PASS** | no API key needed; `root=nil` is correct for v1.0 |
 | 5. MCP over Streamable HTTP | `test/e2e/mcp-http-stand.py` on :8770 | `a2ui-mcp-connect "http://localhost:8770/mcp"` | **PASS** | session id issued and reused; two calls on one session |
+| 6. Scripted E2E agent re-check, 2026-12-15 | `/tmp/a2ui-upstream` absent | `A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh` | **SKIP** | `SKIP: scripted agent venv not found at /tmp/a2ui-upstream/.venv/bin/python` (exit 2) |
 
 ## Stand 1 — official example corpus
 
@@ -471,6 +472,25 @@ Two limits, stated rather than glossed: this stand is our own script, not
 the upstream sample, because that sample has no Streamable HTTP transport;
 and the `render=` line is a single long line in the raw output, kept that
 way here rather than rewrapped.
+
+## Stand 6 — 2026-12-15 re-check (SKIP)
+
+Checked on 2026-12-15 against commit `0a1d4cf` while finishing the VUI
+migration documentation.  `/tmp/a2ui-upstream` no longer exists on this
+machine, so the documented A2A stand cannot start and its venv is
+missing:
+
+```
+$ ls -ld /tmp/a2ui-upstream
+ls: cannot access '/tmp/a2ui-upstream': No such file or directory
+$ A2UI_UPSTREAM=/tmp/a2ui-upstream ./test/e2e/run-a2a-stand.sh
+SKIP: scripted agent venv not found at /tmp/a2ui-upstream/.venv/bin/python
+$ echo "EXIT=$?"
+EXIT=2
+```
+
+No stand was rerun after the VUI migration; the rows above are the
+earlier measurements and are not claimed as re-measured here.
 
 ## Where the spec and upstream disagree
 

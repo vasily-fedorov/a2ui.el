@@ -6,8 +6,8 @@ Three layers, each answering a different question. Unit tests answer
 answer "does a real server render through this client", which is the
 only one that has ever caught the integration defects in this package.
 
-Everything below runs on GNU Emacs 30.1 or newer with the system `curl`
-binary and no third-party Emacs packages.
+Everything below runs on GNU Emacs 30.1 or newer with `vui.el` 1.4.0, the
+system `curl` binary, and no other third-party Emacs packages.
 
 ## Unit tests
 
@@ -21,6 +21,14 @@ is entirely offline: it starts no process, binds no port and opens no
 connection. The one deliberate exception is documented under
 "Failure-path test" below: it targets a port with nothing listening, so
 it exercises a failed transfer without needing a service.
+
+The runner loads `vui.el` from `$VUI_DIR`, defaulting to `/tmp/vui-el`,
+and exits 1 with an error if `vui.el` is missing. Point it at your
+checkout when it lives elsewhere:
+
+```sh
+VUI_DIR=/path/to/vui-el ./test/run-tests.sh
+```
 
 **Do not pass `t` as the selector.** `ert-run-tests-batch-and-exit`
 treats its argument as a selector, and the symbol `t` means "every test
@@ -39,45 +47,53 @@ The two numbers must agree. If the suite reports more tests than the
 deftest count, delete `*.elc` in the repository root and in `test/` and
 rerun.
 
-**Template instance identity.** A `List` or `Row` template is covered
-per item. `a2ui-template-instance-regions` proves one region per
-instance; `a2ui-template-data-update-patches-one-instance` and
+VUI renders asynchronously by default after `vui-render-delay`; batch
+tests set `a2ui--render-synchronously` and call `vui-flush-sync` before
+asserting on buffer text.
+
+**Template instance identity.** A `List` or `Row` template is keyed per
+item by the instance key `(ID CONTEXT CONTAINER-KEY)`, and mounted in VUI
+under `(a2ui SURFACE-ID GENERATION INSTANCE-KEY)`.
+`a2ui-template-renders-per-item` proves one rendered instance per array
+element keyed by the iterator path;
+`a2ui-template-data-update-patches-one-instance` and
 `a2ui-template-array-grow-shrink` prove that a data change repaints one
 item, or the whole container when the array changes shape;
 `a2ui-template-nested-relative-paths` proves the nested context;
 `a2ui-template-bindings-referencing-names-instance-child` proves the
 lookup; `a2ui-template-focus-survives-sibling-patch` proves the caret
 and typed text survive a sibling repaint; and
-`a2ui-static-region-addressable-by-id` proves the static path is
-unchanged. Three more pin the container-aware key and the bookkeeping
-guards: `a2ui-template-two-containers-share-template` proves two
-containers with the same child id and array path no longer collide;
-`a2ui-patch-clears-stale-template-record` proves a patched node drops
-its old template record; and
-`a2ui-save-focus-ignores-dead-marker-region` proves focus save skips
-regions whose markers are dead. The other recent groups cover v1.0
+`a2ui-static-node-update-by-id` proves the static path is unchanged. Two
+more pin the container-aware key and replacement:
+`a2ui-template-two-containers-share-template` proves two containers with
+the same child id and array path do not collide, and
+`a2ui-render-replacing-template-container` proves a replaced template
+container drops its rows. VUI renderer and plugin contract coverage lives
+in `a2ui-vui-*` and `a2ui-plugin-*`. The other recent groups cover v1.0
 function RPC (`a2ui-call-renderer-function-*`,
 `a2ui-agent-function-response-*`, `a2ui-a2a-response-request-shape`),
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
 (`a2ui-validation-*`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite now reports 261 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 261.
+(`a2ui-.*-logs-.*-frame`). The suite reports 278 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 278.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate
 
 ```sh
-emacs --batch -Q -L . \
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+emacs --batch -Q -L . -L "$VUI_DIR" \
   --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
      a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
 rm -f *.elc test/*.elc
 ```
 
-Exit status 0 with no output is the pass condition: the target is zero
-warnings, not zero errors. Delete the `.elc` files afterwards so the
-test runner always loads source.
+The gate also needs `vui.el` on the load path through `VUI_DIR` (default
+`/tmp/vui-el`). Exit status 0 with no output is the pass condition: the
+target is zero warnings, not zero errors. Delete the `.elc` files
+afterwards so the test runner always loads source.
 
 ## Live stands
 
@@ -233,10 +249,10 @@ the data model of the surface at point and never includes the prose.
 
 ## What the tests do not cover
 
-- **Interactive widget behaviour.** ERT can drive `widget.el` in batch
-  mode, but real typing, mouse use and window resizing are verified by
-  hand. Field state survives a sibling write (see the slider/TextField
-  tests), which is the part that used to break.
+- **Interactive behaviour.** ERT can activate VUI controls and edit VUI
+  fields in batch mode, but real typing, mouse use and window resizing
+  are verified by hand. Field state survives a sibling write (see the
+  slider/TextField tests), which is the part that used to break.
 - **The `menu-choice` minibuffer path** needs interactive input and is
   asserted structurally instead.
 - **Streamable HTTP for MCP.** No server here offers it; the code path is
