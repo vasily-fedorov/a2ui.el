@@ -3717,12 +3717,15 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                                      conn (a2ui-json-parse message))))
           (a2ui--flush conn)
           (with-current-buffer buffer
+            (vui-flush-sync)
             (should (string-match-p "\\[s\\]" (buffer-string)))
             (should (string-match-p "probe-body" (buffer-string)))
             (a2ui--insert-agent-text conn "Please sign in below.")
+            (vui-flush-sync)
             (should (string-match-p "Please sign in below\\." (buffer-string)))
             (should (string-match-p "probe-body" (buffer-string)))
             (a2ui--insert-agent-text conn "Signed in.")
+            (vui-flush-sync)
             (should (= (a2ui-test--occurrences "Signed in." (buffer-string)) 1))
             (should (= (a2ui-test--occurrences "Please sign in below."
                                                (buffer-string))
@@ -3769,6 +3772,7 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                                      "{\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"m1\"}")))
           (should-not (plist-get (a2ui--connection-options conn) :text-buffer))
           (with-current-buffer buffer
+            (vui-flush-sync)
             (should (= (a2ui-test--occurrences "Hello, world" (buffer-string)) 1))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
@@ -3781,7 +3785,39 @@ The process buffers are named \" *a2ui-a2a-out*\" and
           (let ((before (buffer-size)))
             (dolist (text (list nil "" "   " "\n\t \n"))
               (a2ui--insert-agent-text conn text)
+              (vui-flush-sync)
               (should (= (buffer-size) before)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-vui-agent-text-uses-stream ()
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (a2ui--insert-agent-text conn "First paragraph.")
+          (vui-flush-sync)
+          (should (string-match-p "First paragraph\\." (buffer-string)))
+          (a2ui--insert-agent-text conn "Second paragraph.")
+          (vui-flush-sync)
+          (should (string-match-p
+                   "First paragraph\\.\n+Second paragraph\\."
+                   (buffer-string))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-vui-stream-chunk-replaces-last-item ()
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (a2ui--a2a-chunk-grow conn "m1" "Hel" "Hello" nil)
+          (vui-flush-sync)
+          (should (string-match-p "Hello" (buffer-string)))
+          (a2ui--a2a-chunk-grow conn "m1" "lo" "Hello" t)
+          (vui-flush-sync)
+          (should (string-match-p "Hello" (buffer-string)))
+          (should (= (a2ui-test--occurrences "Hello" (buffer-string)) 1)))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
 ;;; MCP Streamable HTTP session state

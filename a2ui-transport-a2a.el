@@ -25,6 +25,8 @@
 (require 'a2ui-core)
 (require 'a2ui-render)
 
+(declare-function vui-stream-update-last "vui" (handle vnode))
+
 (defgroup a2ui nil
   "Native A2UI client for Emacs."
   :group 'tools
@@ -405,43 +407,28 @@ form is the only reliable key."
       (puthash key t seen)
       nil)))
 
-(defun a2ui--a2a-chunk-grow (connection id delta text extend)
+(defun a2ui--a2a-chunk-grow (connection id _delta text extend)
   "Show DELTA of chunk message ID on CONNECTION as the built-up TEXT.
 A chunk run has no END to wait for, so every delta reaches the buffer
 at once; the run is one paragraph, so when EXTEND says this chunk
 continues the message the previous one opened, the delta extends that
 paragraph instead of starting a paragraph per chunk."
   (let* ((options (a2ui--connection-options connection))
-         (marker (plist-get options :chunk-marker))
          (live (and extend
-                    (markerp marker)
-                    (buffer-live-p (marker-buffer marker))
-                    (equal (plist-get options :chunk-message) id))))
-    (if live
-        (with-current-buffer (marker-buffer marker)
-          (let ((inhibit-read-only t)
-                (inhibit-modification-hooks t))
-            (save-excursion
-              (goto-char marker)
-              (when (stringp delta) (a2ui--insert-chrome delta)))
-            ;; The first chunk recorded the shorter text, and a redraw
-            ;; replays `a2ui--agent-texts', so the paragraph's entry now
-            ;; reads the whole run rather than its prefix.
-            (when a2ui--agent-texts
-              (setcar a2ui--agent-texts (string-trim text)))))
-      (a2ui--insert-agent-text connection text)
-      (setq marker
-            (unless (string-blank-p text)
-              (let ((buffer (a2ui--connection-buffer connection)))
-                (when (buffer-live-p buffer)
-                  (with-current-buffer buffer
-                    ;; Just before the paragraph's trailing newline; the
-                    ;; insertion type keeps it there as deltas land.
-                    (copy-marker (max (point-min) (1- (point-max))) t)))))))
+                    (plist-get options :chunk-visible)
+                    (equal (plist-get options :chunk-message) id)))
+         (buffer (a2ui--connection-buffer connection)))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (if live
+            (vui-stream-update-last
+             a2ui--stream
+             (vui-text (string-trim text) :face 'a2ui-body))
+          (a2ui--insert-agent-text connection text))))
     (setf (a2ui--connection-options connection)
           (plist-put (plist-put (a2ui--connection-options connection)
                                 :chunk-message id)
-                     :chunk-marker marker))))
+                     :chunk-visible (and (not (string-blank-p text)) t)))))
 
 (defun a2ui--a2a-text-event (connection payload)
   "Fold one AG-UI text-message PAYLOAD into the prose of CONNECTION.
@@ -465,7 +452,7 @@ ever arrive for it."
       (setq open t)
       (setf (a2ui--connection-options connection)
             (plist-put (a2ui--connection-options connection)
-                       :chunk-marker nil)))
+                       :chunk-visible nil)))
      ((equal type "TEXT_MESSAGE_CONTENT")
       (let ((delta (a2ui--jget payload "delta")))
         (setq state (cons id (concat (if same (cdr state) "")
