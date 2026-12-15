@@ -1654,8 +1654,16 @@ git commit -m "docs: align design spec and test counts with P1-P8 implementation
 
 ## Final verification
 
-- [ ] `rm -f *.elc test/*.elc; ./test/run-tests.sh` -> `Ran 261 tests, 261 results as expected, 0 unexpected`
-- [ ] `grep -c '^(ert-deftest' test/a2ui-test.el` equals the suite total (261)
-- [ ] compile gate (six files) and standalone `a2ui-core.el` compile exit 0 with no warnings
-- [ ] `git status --short` shows only intended modified files plus untracked `task.md` and `tz.md` (neither staged)
-- [ ] Live e2e per `task.md` (when a stand is available): A2A against official `a2ui-e2e-agent` (`login_form_action.yaml`: text turn and `sign_in` both pass, `LAST-ERROR: nil`, two entries in `/e2e/log`), AG-UI against `hermes-a2ui-adapter` (`pending=nil`, filled `root`/`catalog` after adapter fix, non-empty `a2ui-show-log`); record honest results (SKIP with the failure message if a stand is unavailable)
+- [x] `rm -f *.elc test/*.elc; ./test/run-tests.sh` -> `Ran 261 tests, 261 results as expected, 0 unexpected`
+- [x] `grep -c '^(ert-deftest' test/a2ui-test.el` equals the suite total (261)
+- [x] compile gate (six files) and standalone `a2ui-core.el` compile exit 0 with no warnings
+- [x] `git status --short` shows only intended modified files plus untracked `task.md` and `tz.md` (neither staged)
+- [x] Live e2e per `task.md` (when a stand is available): A2A against official `a2ui-e2e-agent` (`login_form_action.yaml`: text turn and `sign_in` both pass, `LAST-ERROR: nil`, two entries in `/e2e/log`), AG-UI against `hermes-a2ui-adapter` (`pending=nil`, filled `root`/`catalog` after adapter fix, non-empty `a2ui-show-log`); record honest results (SKIP with the failure message if a stand is unavailable)
+
+Live results (2026-12-15, committed tree `a2b6dbf`):
+- A2A `login_form_action`: PASS. Connected `version=v1.0`; text turn rendered surface `login` (7 components); `sign_in` envelope sent with `context.email = ada@example.com`; second turn `LAST-ERROR: nil`; two entries in `/e2e/log` (turn 0 and turn 1); after the Task-shape fix the buffer shows `Welcome back!` and `Signed in as ada@example.com.` and no `RUN_ERROR`.
+- AG-UI `hermes-a2ui-adapter`: SKIP. The endpoint at `http://127.0.0.1:8090/awp` was not serving the scripted agent: the run ended with `LAST-ERROR: (:code "RUN_ERROR" :message "All connection attempts failed" :source agent)`. The surface still rendered from the earlier text turn (6 components, `pending=nil`, `root=nil`), but the confirmation after `submit` could not be verified live.
+- Frame log: non-empty on the live A2A run (`sent` and `received` entries present in `a2ui--connection-log`), completing P3.
+
+- [x] Final-gate fix: read A2A Task results that carry `artifacts` (array) and `history`
+  Live stand finding (2026-12-15, `login_form_action.yaml` turn `sign_in`): the agent returns an A2A Task whose confirmation `updateComponents` sits in `result.artifacts[0].parts` and whose prose sits in `result.history` (agent role), while `a2ui-a2a-result-envelopes` and `a2ui--a2a-result-text` read only singular `result.artifact` / `result.message` / `result.status.message`. Result: `LAST-ERROR: nil` and the confirmation never renders. Fix both functions to also read `result.artifacts` (each `parts`) and `result.history` agent-role messages (skip `role: "user"` so the user's action envelope is never fed back into `a2ui-handle-message`); keep dedup via `:seen`. Add ERT tests for a Task-shaped result; verify live against the stand; no new dependency, core layout unchanged. Landed as `a2b6dbf`, verified live (see above).
