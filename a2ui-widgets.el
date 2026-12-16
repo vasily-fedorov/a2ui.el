@@ -153,7 +153,7 @@ of falling through to the next candidate or a placeholder."
                            (and url (not (string-empty-p url)) url)
                            "?"))
                :face 'a2ui-muted
-               :help-echo url))))
+               'help-echo url))))
 
 (a2ui-register-component
  "AudioPlayer"

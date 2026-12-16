@@ -264,6 +264,15 @@ an A2A stream is stopped here too, not only an MCP server."
     (unless noninteractive (pop-to-buffer buffer))
     buffer))
 
+(defun a2ui--surface-id-at-point ()
+  "Return the surface id from the nearest header at or before point."
+  (let ((p (min (point) (point-max)))
+        (found nil))
+    (while (and (> p (point-min)) (not found))
+      (setq p (1- p))
+      (setq found (get-text-property p 'a2ui-surface)))
+    found))
+
 (defun a2ui--surface-at-point ()
   "Return the surface rendered at point, or signal a user error.
 Inspection commands run from the finished buffer, where
@@ -273,7 +282,8 @@ through the VUI key at point.  An A2UI key is
 \(a2ui SURFACE-ID GENERATION), and the legacy
 \(a2ui-surface SURFACE-ID GENERATION) shape is also accepted.  An
 interactive widget appends its slot to the node key.  Point on unkeyed
-text falls back to the first surface of the connection."
+text falls back to the nearest surface header, then to the first
+surface of the connection."
   (let* ((connection (a2ui--connection-required))
          (key (vui-key-at (point)))
          (id (and (consp key)
@@ -282,6 +292,8 @@ text falls back to the first surface of the connection."
                     ('a2ui-surface (nth 1 key)))))
          (order (a2ui--connection-surface-order connection))
          (surface (or (and id (a2ui--surface-get connection id))
+                      (let ((sid (a2ui--surface-id-at-point)))
+                        (and sid (a2ui--surface-get connection sid)))
                       (a2ui--surface-get connection (car order)))))
     (or surface (user-error "No surface at point"))))
 

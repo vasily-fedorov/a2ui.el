@@ -20,6 +20,8 @@
 (require 'vui)
 (require 'a2ui-core)
 
+(declare-function vui-field-at "vui" (&optional pos))
+
 (defgroup a2ui nil
   "Native A2UI client for Emacs."
   :group 'tools
@@ -70,10 +72,22 @@ Zero flushes on the next redisplay."
 (defvar-local a2ui--stream nil
   "The `vui-stream-handle' holding the agent transcript in this buffer.")
 
+(defvar-local a2ui--redraw-fn nil
+  "Closure that asks the mounted root to render again.")
+
+(defun a2ui--field-at-p (pos)
+  "Return the VUI editable field at POS, or nil.
+Older vui.el releases have no `vui-field-at'; fall back to the
+element API there."
+  (if (fboundp 'vui-field-at)
+      (vui-field-at pos)
+    (let ((elt (vui-element-at pos)))
+      (and elt (widgetp elt) elt))))
+
 (defun a2ui--refresh-or-insert ()
   "Refresh A2UI surfaces, or insert g inside an input field."
   (interactive)
-  (if (vui-field-at (point))
+  (if (a2ui--field-at-p (point))
       (self-insert-command 1)
     (a2ui-refresh)))
 
@@ -144,12 +158,12 @@ SURFACE is the informational argument passed by the redraw hook; the
 render targets the connection buffer when it is current, as in normal
 UI calls.  When `a2ui--render-synchronously' is non-nil, flush the VUI
 render synchronously unless a render is already in progress."
-  (when-let* ((instance (vui-get-instance (current-buffer))))
-    (vui-set-state :tick #'1+ instance)
-    (when (and a2ui--render-synchronously
-               (not (and (boundp 'vui--rendering-p)
-                         (symbol-value 'vui--rendering-p))))
-      (a2ui--flush-vui-sync))))
+  (when a2ui--redraw-fn
+    (funcall a2ui--redraw-fn))
+  (when (and a2ui--render-synchronously
+             (not (and (boundp 'vui--rendering-p)
+                       (symbol-value 'vui--rendering-p))))
+    (a2ui--flush-vui-sync)))
 
 (defun a2ui--render-error-key (child-id)
   "Return the per-instance key used to deduplicate render errors."
@@ -190,6 +204,12 @@ when the error was reported."
 (vui-defcomponent a2ui-root (connection stream)
   "Root of an A2UI connection buffer."
   :state ((tick 0))
+  :on-mount
+  (progn
+    (setq-local a2ui--redraw-fn
+                (vui-with-async-context
+                  (vui-set-state :tick #'1+)))
+    nil)
   :render
   (progn
     (ignore tick)
@@ -219,7 +239,10 @@ when the error was reported."
     (clrhash (a2ui--surface-rendered surface))
     (clrhash (a2ui--surface-templates surface))
     (vui-vstack
-     (vui-text (format "── [%s] ──" (a2ui--surface-id surface))
+     ;; Tag the header so surface lookup still works when vui-key-at
+     ;; has no key for plain text (vui.el 1.4.0).
+     (vui-text (propertize (format "── [%s] ──" (a2ui--surface-id surface))
+                           'a2ui-surface (a2ui--surface-id surface))
                :face 'a2ui-h3)
      (a2ui--surface-body-vnode surface))))
 
@@ -253,7 +276,7 @@ when the error was reported."
      ((null node)
       (a2ui--clear-render-error surface key)
       (vui-text (format "⟪missing: %s⟫" child-id)
-                :help-echo child-id :face 'a2ui-muted))
+                'help-echo child-id :face 'a2ui-muted))
      ((gethash (a2ui--node-id node)
                (a2ui--surface-validation-errors surface))
       (a2ui--clear-render-error surface key)
@@ -262,7 +285,7 @@ when the error was reported."
         (vui-text (format "⟪invalid: %s (%s): %s⟫"
                           (a2ui--node-id node) (a2ui--node-type node)
                           (string-join errors "; "))
-                  :help-echo (string-join errors "; ")
+                  'help-echo (string-join errors "; ")
                   :face 'a2ui-muted)))
      (t
       (let ((renderer (a2ui--component-renderer
@@ -276,7 +299,7 @@ when the error was reported."
                                                  (a2ui--node-type node)))
               (vui-text (format "⟪unknown: %s (%s)⟫"
                                 (a2ui--node-type node) child-id)
-                        :help-echo (format "No renderer registered for %s"
+                        'help-echo (format "No renderer registered for %s"
                                            (a2ui--node-type node))
                         :face 'a2ui-muted))
           (condition-case err
@@ -289,7 +312,7 @@ when the error was reported."
                                         "RENDER_ERROR"
                                         (error-message-string err))
              (vui-text (format "⟪error: %s⟫" (a2ui--node-type node))
-                       :help-echo (error-message-string err)
+                       'help-echo (error-message-string err)
                        :face 'a2ui-muted)))))))))
 
 (defun a2ui-render-child (child-id &optional context-path)
@@ -370,10 +393,13 @@ CONTEXT-PATH is the iterator path of the instance."
       (setq-local a2ui--stream (vui-make-stream "\n\n")))
     (setf (a2ui--connection-buffer connection) buffer)
     (with-current-buffer buffer
-      (vui-mount (vui-component 'a2ui-root
-                                :connection connection
-                                :stream a2ui--stream)
-                 buffer t))
+      (let* ((vnode (vui-component 'a2ui-root
+                                   :connection connection
+                                   :stream a2ui--stream))
+             ;; Later vui.el releases take a third NO-DISPLAY argument.
+             (args (ignore-errors (help-function-arglist 'vui-mount t))))
+        (apply #'vui-mount vnode buffer
+               (and (memq 'no-display args) (list t)))))
     buffer))
 
 (defun a2ui-apply-result (connection result)

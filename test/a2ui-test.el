@@ -18,7 +18,7 @@
   (require 'vui)
   (should (fboundp 'vui-mount))
   (should (fboundp 'vui-stream-append))
-  (should (fboundp 'vui-element-by-key)))
+  (should (fboundp 'vui-element-at)))
 
 (defun a2ui-test--conn ()
   "Return a connection with no buffer and a capturing send function."
@@ -33,6 +33,20 @@
   (let ((surface (a2ui--make-surface :id "s" :version (or version "v1.0"))))
     (setf (a2ui--surface-data surface) data)
     surface))
+
+(defun a2ui-test--element-bounds (elt)
+  "Return bounds of ELEMENT ELT."
+  (if (fboundp 'vui-element-bounds)
+      (vui-element-bounds elt)
+    (vui--widget-bounds elt)))
+
+(defun a2ui-test--field-value (key)
+  "Return value of the field with KEY."
+  (catch 'found
+    (dolist (w widget-field-list)
+      (when (and (eq (car w) 'editable-field)
+                 (equal (widget-get w :vui-key) key))
+        (throw 'found (widget-value w))))))
 
 ;;; JSON helpers
 
@@ -821,9 +835,9 @@
       (should (derived-mode-p 'a2ui-mode))
       (goto-char (point-min))
       (should (search-forward "Name: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "ok")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name")
                        "ok")))
@@ -885,14 +899,24 @@
             (should (string-match-p "col:" (buffer-string)))
             (goto-char (point-min))
             (should (search-forward "probe:a" nil t))
-            (let ((key (vui-key-at (1- (point)))))
-              (should (eq (car key) 'a2ui))
-              (should (equal (car (nth 3 key)) "c1")))
+            (let ((key (vui-key-at (1- (point))))
+                  (surface (a2ui--surface-get a2ui--current-connection "s")))
+              ;; vui.el 1.4.0 has no key for plain text; check the
+              ;; rendered instance registry there instead.
+              (if key
+                  (progn
+                    (should (eq (car key) 'a2ui))
+                    (should (equal (car (nth 3 key)) "c1")))
+                (should (a2ui-test--key-for surface "c1" nil))))
             (goto-char (point-min))
             (should (search-forward "probe:b" nil t))
-            (let ((key (vui-key-at (1- (point)))))
-              (should (eq (car key) 'a2ui))
-              (should (equal (car (nth 3 key)) "c2"))))))
+            (let ((key (vui-key-at (1- (point))))
+                  (surface (a2ui--surface-get a2ui--current-connection "s")))
+              (if key
+                  (progn
+                    (should (eq (car key) 'a2ui))
+                    (should (equal (car (nth 3 key)) "c2")))
+                (should (a2ui-test--key-for surface "c2" nil)))))))
     (a2ui-unregister-component "TestContainer")
     (a2ui-unregister-component "Probe")))
 
@@ -906,21 +930,21 @@
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "A: " nil t))
-      (let* ((first (vui-field-at (point)))
+      (let* ((first (a2ui--field-at-p (point)))
              (first-key (and first (vui-element-get first :vui-key))))
         (should first)
-        (should (equal (vui-field-value first-key) "one"))
+        (should (equal (a2ui-test--field-value first-key) "one"))
         (goto-char (point-min))
         (should (search-forward "B: " nil t))
-        (let* ((second (vui-field-at (point)))
+        (let* ((second (a2ui--field-at-p (point)))
                (second-key (vui-element-get second :vui-key)))
           (should second)
-          (goto-char (car (vui-element-bounds second)))
+          (goto-char (car (a2ui-test--element-bounds second)))
           (insert "two")
           (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/b")
                          "two"))
-          (should (equal (vui-field-value second-key) "two"))
-          (should (equal (vui-field-value first-key) "one")))))))
+          (should (equal (a2ui-test--field-value second-key) "two"))
+          (should (equal (a2ui-test--field-value first-key) "one")))))))
 
 ;;; Incremental patching and focus
 
@@ -1611,8 +1635,8 @@ binding is local to this call, so tests do not leak render state."
 
 (defun a2ui-test--field-value-end (field)
   "Return the position at the end of FIELD's current value."
-  (+ (car (vui-element-bounds field))
-     (length (or (vui-field-value (vui-element-get field :vui-key)) ""))))
+  (+ (car (a2ui-test--element-bounds field))
+     (length (or (a2ui-test--field-value (vui-element-get field :vui-key)) ""))))
 
 (defun a2ui-test--log-text (&rest names)
   "Return the concatenated contents of the buffers NAMES."
@@ -1683,9 +1707,9 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "Email: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "hi")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/email")
                        "hi"))))))
@@ -1699,10 +1723,10 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "Key: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
         (should (vui-element-get field :secret))
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "s3cret")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/key")
                        "s3cret"))))))
@@ -1717,9 +1741,9 @@ binding is local to this call, so tests do not leak render state."
       (should (string-match-p "Email" (buffer-string)))
       (goto-char (point-min))
       (should (search-forward "Email: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "hi")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/email")
                        "hi"))))))
@@ -1735,14 +1759,14 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "\n" nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (let ((bounds (vui-element-bounds field)))
+        (let ((bounds (a2ui-test--element-bounds field)))
           (should (>= (cdr bounds) (car bounds))))
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "a")
         (insert "b")
-        (should (equal (vui-field-value (vui-element-get field :vui-key)) "ab"))
+        (should (equal (a2ui-test--field-value (vui-element-get field :vui-key)) "ab"))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/name")
                        "ab"))))))
 
@@ -1757,13 +1781,13 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "A: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "a")
         (insert "b")
-        (should (equal (vui-field-value (vui-element-get field :vui-key)) "ab"))
-        (should (vui-field-at (point)))
+        (should (equal (a2ui-test--field-value (vui-element-get field :vui-key)) "ab"))
+        (should (a2ui--field-at-p (point)))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/a")
                        "ab"))))))
 
@@ -1943,14 +1967,14 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "\n" nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
-        (delete-region (car (vui-element-bounds field))
+        (delete-region (car (a2ui-test--element-bounds field))
                        (a2ui-test--field-value-end field))
         (insert "2026-13")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
-        (delete-region (car (vui-element-bounds field))
+        (delete-region (car (a2ui-test--element-bounds field))
                        (a2ui-test--field-value-end field))
         (insert "2026-02-03")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
@@ -1965,7 +1989,7 @@ binding is local to this call, so tests do not leak render state."
       (should (string-match-p "When" (buffer-string)))
       (goto-char (point-min))
       (should (search-forward "When: " nil t))
-      (should (vui-field-at (point))))))
+      (should (a2ui--field-at-p (point))))))
 
 (ert-deftest a2ui-vui-datetime-input-keeps-draft-over-unrelated-update ()
   (let* ((result (a2ui-test--render-surface
@@ -1977,26 +2001,26 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "2026-01-02" nil t))
-      (let* ((field (vui-field-at (match-beginning 0)))
+      (let* ((field (a2ui--field-at-p (match-beginning 0)))
              (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
-        (delete-region (car (vui-element-bounds field))
+        (goto-char (car (a2ui-test--element-bounds field)))
+        (delete-region (car (a2ui-test--element-bounds field))
                        (a2ui-test--field-value-end field))
         (insert "2026-13")
-        (should (equal (vui-field-value field-key) "2026-13"))
+        (should (equal (a2ui-test--field-value field-key) "2026-13"))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
         (a2ui-test--apply
          conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/other\",\"value\":\"two\"}}")
         (vui-flush-sync)
-        (should (equal (vui-field-value field-key) "2026-13"))
+        (should (equal (a2ui-test--field-value field-key) "2026-13"))
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
         (a2ui-test--apply
          conn "{\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/when\",\"value\":\"2026-03-04\"}}")
         (vui-flush-sync)
-        (should (equal (vui-field-value field-key) "2026-03-04"))))))
+        (should (equal (a2ui-test--field-value field-key) "2026-03-04"))))))
 
 (ert-deftest a2ui-widget-datetime-input-validates-format ()
   ;; The field only writes a value that matches the enabled format, so
@@ -2009,16 +2033,16 @@ binding is local to this call, so tests do not leak render state."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "\n" nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
         ;; Partially clear the field: a half-typed date must not reach
         ;; the data model.
         (goto-char (a2ui-test--field-value-end field))
-        (delete-region (car (vui-element-bounds field)) (point))
+        (delete-region (car (a2ui-test--element-bounds field)) (point))
         (insert "2026-13")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
                        "2026-01-02"))
-        (delete-region (car (vui-element-bounds field))
+        (delete-region (car (a2ui-test--element-bounds field))
                        (a2ui-test--field-value-end field))
         (insert "2026-02-03")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/when")
@@ -2052,7 +2076,8 @@ binding is local to this call, so tests do not leak render state."
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"i\",\"img\",\"desc\",\"a\",\"v\",\"b\"]},{\"id\":\"i\",\"component\":\"Icon\",\"name\":{\"path\":\"/name\"}},{\"id\":\"img\",\"component\":\"Image\",\"description\":{\"path\":\"/description\"},\"url\":\"http://x/y.png\"},{\"id\":\"desc\",\"component\":\"Image\",\"description\":\"A chart\",\"url\":\"http://x/z.png\"},{\"id\":\"a\",\"component\":\"AudioPlayer\",\"url\":{\"path\":\"/url\"}},{\"id\":\"v\",\"component\":\"Video\",\"url\":{\"path\":\"/url\"}},{\"id\":\"b\",\"component\":\"Badge\",\"text\":null}]"
                   "{\"name\":null,\"description\":null,\"url\":null}"))
-         (buffer (nth 1 result)))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
     (with-current-buffer buffer
       ;; Literal searches: a regexp "icon: ?" would match "icon: "
       ;; with or without the placeholder, because `?' is a quantifier.
@@ -2082,8 +2107,11 @@ binding is local to this call, so tests do not leak render state."
       (goto-char (point-min))
       (search-forward "icon: ?")
       (let ((key (vui-key-at (1- (point)))))
-        (should (eq (car key) 'a2ui))
-        (should (equal (car (nth 3 key)) "i"))))))
+        (if key
+            (progn
+              (should (eq (car key) 'a2ui))
+              (should (equal (car (nth 3 key)) "i")))
+          (should (a2ui-test--key-for surface "i" nil)))))))
 
 (ert-deftest a2ui-widget-json-mode-exists ()
   ;; `json-mode' is not part of Emacs 30, so a json block silently lost
@@ -2208,11 +2236,11 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "Name: " nil t))
-      (let ((field (vui-field-at (point))))
+      (let ((field (a2ui--field-at-p (point))))
         (should field)
         ;; A numeric model value must render as text, not as "".
-        (should (equal (vui-field-value (vui-element-get field :vui-key)) "5"))
-        (goto-char (car (vui-element-bounds field)))
+        (should (equal (a2ui-test--field-value (vui-element-get field :vui-key)) "5"))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "abc")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
                        "abc5")))
@@ -2241,23 +2269,23 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "Name: " nil t))
-      (let* ((field (vui-field-at (point)))
+      (let* ((field (a2ui--field-at-p (point)))
              (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (should (equal (vui-field-value field-key) "5"))
+        (should (equal (a2ui-test--field-value field-key) "5"))
         (a2ui-test--apply
          conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tl\"]}]}}")
         (vui-flush-sync)
-        (should-not (vui-field-value field-key))
+        (should-not (a2ui-test--field-value field-key))
         (should (string-match-p "tail" (buffer-string)))
         (a2ui-test--apply
          conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"tf\",\"tl\"]}]}}")
         (vui-flush-sync)
         (goto-char (point-min))
         (should (search-forward "Name: " nil t))
-        (let ((live (vui-field-at (point))))
+        (let ((live (a2ui--field-at-p (point))))
           (should live)
-          (goto-char (car (vui-element-bounds live)))
+          (goto-char (car (a2ui-test--element-bounds live)))
           (insert "z")
           (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
                          "z5"))
@@ -2274,10 +2302,10 @@ put JSON null into the model: `updateDataModel' deletes the key."
     (with-current-buffer buffer
       (goto-char (point-min))
       (should (search-forward "Name: " nil t))
-      (let* ((field (vui-field-at (point)))
+      (let* ((field (a2ui--field-at-p (point)))
              (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (goto-char (car (vui-element-bounds field)))
+        (goto-char (car (a2ui-test--element-bounds field)))
         (insert "abc")
         (should (equal (a2ui--ptr-get (a2ui--surface-data surface) "/v")
                        "abc5"))
@@ -2288,7 +2316,7 @@ put JSON null into the model: `updateDataModel' deletes the key."
         ;; The Slider counts from 0 and writes 1 to the model.
         (should (= (a2ui--ptr-get (a2ui--surface-data surface) "/v") 1))
         ;; After the flush the field reflects the model value.
-        (should (equal (vui-field-value field-key) "1"))))))
+        (should (equal (a2ui-test--field-value field-key) "1"))))))
 
 (ert-deftest a2ui-surface-at-point-reads-vui-key ()
   ;; vui-key-at names the surface from inside a live field and from
@@ -2312,11 +2340,11 @@ put JSON null into the model: `updateDataModel' deletes the key."
           (let ((surface2 (a2ui--surface-get conn "s2")))
             (goto-char (point-min))
             (should (search-forward "Name: " nil t))
-            (let ((field (vui-field-at (point))))
+            (let ((field (a2ui--field-at-p (point))))
               (should field)
-              (goto-char (car (vui-element-bounds field)))
+              (goto-char (car (a2ui-test--element-bounds field)))
               (insert "hi")
-              (goto-char (car (vui-element-bounds field)))
+              (goto-char (car (a2ui-test--element-bounds field)))
               (let ((key (vui-key-at (point))))
                 (should (eq (car key) 'a2ui))
                 (should (equal (nth 1 key) "s")))
@@ -2324,14 +2352,22 @@ put JSON null into the model: `updateDataModel' deletes the key."
             (goto-char (point-min))
             (should (search-forward "── [s2] ──" nil t))
             (let ((key (vui-key-at (match-beginning 0))))
-              (should (eq (car key) 'a2ui))
-              (should (equal (nth 1 key) "s2")))
+              ;; vui.el 1.4.0 has no key for plain text; the header
+              ;; property is the fallback there.
+              (if key
+                  (progn
+                    (should (eq (car key) 'a2ui))
+                    (should (equal (nth 1 key) "s2")))
+                (should (equal (get-text-property (match-beginning 0)
+                                                  'a2ui-surface)
+                               "s2"))))
             (should (eq (a2ui--surface-at-point) surface2))
             (goto-char (point-min))
             (should (search-forward "second surface" nil t))
             (let ((key (vui-key-at (match-beginning 0))))
-              (should (eq (car key) 'a2ui))
-              (should (equal (nth 1 key) "s2")))
+              (when key
+                (should (eq (car key) 'a2ui))
+                (should (equal (nth 1 key) "s2"))))
             (should (eq (a2ui--surface-at-point) surface2))
             (setq data-buffer (a2ui-show-data-model))
             (with-current-buffer data-buffer
@@ -2538,11 +2574,11 @@ keys are sorted deterministically so the choice is stable."
       (goto-char (point-min))
       (should (search-forward "Name: " nil t))
       (should (search-forward "Name: " nil t))
-      (let* ((field (vui-field-at (point)))
+      (let* ((field (a2ui--field-at-p (point)))
              (field-key (and field (vui-element-get field :vui-key))))
         (should field)
-        (should (equal (vui-field-value field-key) "beta"))
-        (goto-char (car (vui-element-bounds field)))
+        (should (equal (a2ui-test--field-value field-key) "beta"))
+        (goto-char (car (a2ui-test--element-bounds field)))
         ;; Typing goes through the field's `:notify', which writes the
         ;; model at this row's instance path.
         (insert "abc")
@@ -2561,8 +2597,8 @@ keys are sorted deterministically so the choice is stable."
                        "GAMMA2"))
         (should (string-match-p "GAMMA2" (buffer-string)))
         (should (string-match-p "alpha" (buffer-string)))
-        (should (equal (vui-field-value field-key) "abcbeta"))
-        (let ((at-point (vui-field-at (point))))
+        (should (equal (a2ui-test--field-value field-key) "abcbeta"))
+        (let ((at-point (a2ui--field-at-p (point))))
           (should at-point)
           (should (equal (vui-element-get at-point :vui-key) field-key)))
         (insert "d")
