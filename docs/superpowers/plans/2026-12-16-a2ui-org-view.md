@@ -1,207 +1,261 @@
-# OrgView (read-only mode-widget) Implementation Plan
+# План интеграции `OrgView` на базе `vui-modes.el`
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add the read-only `OrgView` extension widget that renders Org markup from the A2UI data model with `org-mode` highlighting, optional `org-modern` decorations, local heading folding, and heading navigation.
+**Goal:** Добавить read-only расширение `OrgView` в `a2ui-catalog-extensions`, которое рендерит Org-разметку из dataModel через `vui-modes-org-view`, с подсветкой `org-mode`, опциональным `org-modern`, сворачиванием заголовков и навигацией.
 
-**Architecture:** A generic internal highlight engine (`a2ui--mode-highlight`) renders text in a temporary buffer, activates a major mode only for font-lock, keeps an allowlist of text properties, drops `invisible` text, and caches the resulting propertized string. `a2ui-org-view` projects highlighted Org text into per-line `vui-text` nodes with heading-path text properties; a keymap on the vstack folds headings in local VUI state and moves between headings. The component is registered in `a2ui-catalog-extensions` with a JSON schema for `inlineCatalogs`; nothing is sent to the agent and no file is accessed.
+**Architecture:** Весь движок режимов и Org-виджет уже реализованы в соседнем пакете `vui-modes.el` (версия 0.1.0). `a2ui.el` добавляет его в `Package-Requires`, загружает в тестовом раннере через `VUI_MODES_DIR` и регистрирует компонент `OrgView` тонким адаптером: разрешает свойство `text` через `a2ui-node-string` и вызывает `vui-modes-org-view` с `:key (a2ui--widget-key 'org-view)`. Отдельно в `../vui-modes.el` исправляется чтение свойств строки, чтобы навигация и `TAB` работали внутри отступов `Column`.
 
-**Tech Stack:** GNU Emacs 29.4+ (newer features guarded), Emacs Lisp with `lexical-binding: t`, `vui.el` 1.4.0, ERT batch tests, optional `org-modern` loaded with `(require 'org-modern nil t)`.
+**Tech Stack:** GNU Emacs 29.4+, Emacs Lisp (`lexical-binding: t`), `vui.el` 1.4.0, `vui-modes.el` 0.1.0, ERT batch tests.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-a2ui-org-view-design.md`
 
 ## Global Constraints
 
-- Target GNU Emacs 29.4 or newer; `vui.el` 1.4.0 is already in `Package-Requires`; do not add `org-modern` to `Package-Requires`: `org-mode` comes from Emacs and `org-modern` is optional.
-- `OrgView` is registered in `a2ui-catalog-extensions` with a `:schema`, never in `a2ui-catalog-standard`. Because it carries a schema, `a2ui-catalog-extensions` becomes an inline catalog; `Badge`, `Progress`, and `CodeBlock` carry no schema and must not appear in its inline definition.
-- The widget is read-only: it never calls `a2ui-write-value`, never calls `a2ui-dispatch-action`, never touches files, and has no `path`/`file`/`src` properties. Its only A2UI input is the `text` property resolved with `a2ui-node-string`.
-- Highlighting transfers only `face`, `display`, `help-echo`; characters carrying an `invisible` property are dropped. Do not pass `:face` to `vui-text` for highlighted lines, because `vui--render-vnode` would overwrite the per-run font-lock faces.
-- Cache key is `(mode flags text)`; cap the cache at 32 entries; changing `a2ui-org-view-org-modern` clears the cache.
-- Run the suite from the repository root: `./test/run-tests.sh` (optionally with an ERT regexp selector). Never use `t` as a hand-typed selector. Final count after all tasks: 307 + 14 = 321 tests; update `AGENTS.md` and `docs/testing.md` counts in Task 4.
-- Compile gate must have zero warnings: `emacs --batch -Q -L . -L "$VUI_DIR" --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el`; delete `*.elc test/*.elc` afterwards.
-- Commit locally only; do not push. Use the repository's semantic commit style (`feat(widgets): ...`).
+- `vui-modes.el` 0.1.0 добавляется в `Package-Requires` (как `vui.el`); исходники не вендорятся. `org-modern` остаётся опциональным и в зависимости не попадает.
+- Виджет только читает модель: никаких `a2ui-write-value`, `a2ui-dispatch-action`, файлов и путей; единственный вход — свойство `text` (строка или binding), разрешаемое `a2ui-node-string`.
+- `OrgView` регистрируется только в `a2ui-catalog-extensions` со схемой `{"type":"object","properties":{"text":{"type":["string","object"]}},"required":["text"]}` и никогда в `a2ui-catalog-standard`.
+- Собственных движка, кэша, defcustom, keymap и команд в `a2ui.el` нет: всё берётся из `vui-modes` (`vui-modes-org-view`, `vui-modes-org-view-map`, `vui-modes-org-modern`).
+- Тесты и compile gate используют `VUI_DIR` (по умолчанию `/tmp/vui-el`) и `VUI_MODES_DIR` (по умолчанию `../vui-modes.el`).
+- Гейт `a2ui.el`: `./test/run-tests.sh` (0 unexpected), `./test/run-tests.sh | grep '^Ran'` и `grep -c '^(ert-deftest' test/a2ui-test.el` равны 318; compile gate с `-L "$VUI_MODES_DIR"` и `byte-compile-error-on-warn t` без предупреждений; удалить `*.elc test/*.elc`. Никогда не передавать `t` как ERT-селектор вручную.
+- Коммиты локальные, не пушить. Стиль сообщений репозитория: `fix(org-view): ...`, `feat(deps): ...`, `feat(widgets): ...`, `docs: ...`.
 
 ---
 
-### Task 1: Mode highlight engine
+### Task 0: Предусловие в `../vui-modes.el` — свойства строк с учётом отступа
 
 **Files:**
-- Modify: `a2ui-widgets.el` (insert a new `;;;; Mode widgets` section before `(provide 'a2ui-widgets)`)
-- Test: `test/a2ui-test.el` (insert a new `;;; Mode widgets` section before `;;; Interactive widgets`)
+- Modify: `../vui-modes.el/vui-modes.el` (функции `vui-modes--goto-property`, `vui-modes--property-at-point`; добавить `vui-modes--line-content-position`)
+- Test: `../vui-modes.el/test/vui-modes-test.el` (раздел Org view, после `vui-modes-org-view-navigation-stays-in-instance`)
 
 **Interfaces:**
-- Consumes: `a2ui--activate-mode` (already in `a2ui-widgets.el`), `cl-lib` and `seq` (already required).
-- Produces: `a2ui--mode-highlight-cache` (equal hash table), `a2ui--mode-highlight-cache-max` (32), `a2ui--clear-mode-highlight-cache`, `a2ui--mode-allowed-properties`, `a2ui--mode-extract`, `a2ui--mode-highlight (TEXT MODE &optional SETUP-FN FLAGS)` returning a propertized string.
+- Consumes: `vui-modes-org-view`, `vui-modes-org-view-toggle`, `vui-modes-org-view-next-heading`, `vui-modes-org-view-prev-heading`, text properties `vui-modes-org-heading`/`vui-modes-org-path`.
+- Produces: `vui-modes--line-content-position (POSITION)`; `vui-modes--goto-property` и `vui-modes--property-at-point` читают свойства с первой непробельной позиции строки.
 
 - [ ] **Step 1: Write the failing tests**
 
-Insert this section in `test/a2ui-test.el` immediately before `;;; Interactive widgets`:
+Insert in `../vui-modes.el/test/vui-modes-test.el` immediately after `vui-modes-org-view-navigation-stays-in-instance` (before `vui-modes-org-view-blank-lines-and-empty`):
 
 ```elisp
-;;; Mode widgets
+(ert-deftest vui-modes-org-view-navigation-in-indented-container ()
+  (vui-modes-test--with-clean
+   (vui-modes-test--with-render
+       (vui-vstack :indent 2
+        (vui-modes-org-view vui-modes-test--org :key 'o1)
+        (vui-modes-org-view "* Other\nother body" :key 'o2))
+     (goto-char (point-min))
+     (should (search-forward "* One" nil t))
+     (goto-char (match-beginning 0))
+     (should (vui-modes-org-view-next-heading))
+     (should (string-match-p "\\*\\* Child" (vui-modes-test--line)))
+     (should (vui-modes-org-view-next-heading))
+     (should (string-match-p "\\* Two" (vui-modes-test--line)))
+     (should-not (vui-modes-org-view-next-heading))
+     (should (vui-modes-org-view-prev-heading))
+     (should (string-match-p "\\*\\* Child" (vui-modes-test--line))))))
 
-(ert-deftest a2ui-widget-mode-highlight-extracts-allowlisted-properties ()
-  (a2ui--clear-mode-highlight-cache)
-  (unwind-protect
-      (let ((highlighted
-             (a2ui--mode-highlight
-              "abc" 'fundamental-mode
-              (lambda ()
-                (put-text-property (point-min) (1+ (point-min)) 'face 'bold)
-                (put-text-property (point-min) (1+ (point-min)) 'keymap 'ignore)
-                (put-text-property (point-min) (1+ (point-min)) 'line-prefix "L")
-                (put-text-property (point-min) (1+ (point-min)) 'wrap-prefix "W")
-                (put-text-property (point-min) (1+ (point-min)) 'help-echo "hint")
-                (put-text-property (+ (point-min) 2) (+ (point-min) 3) 'display "Z"))
-              nil)))
-        (should (equal (substring-no-properties highlighted) "abc"))
-        (should (eq (get-text-property 0 'face highlighted) 'bold))
-        (should (equal (get-text-property 0 'help-echo highlighted) "hint"))
-        (should-not (get-text-property 0 'keymap highlighted))
-        (should-not (get-text-property 0 'line-prefix highlighted))
-        (should-not (get-text-property 0 'wrap-prefix highlighted))
-        (should (equal (get-text-property 2 'display highlighted) "Z"))
-        (should (equal (a2ui--mode-highlight "" 'org-mode) ""))
-        (should (equal (a2ui--mode-highlight nil 'org-mode) "")))
-    (a2ui--clear-mode-highlight-cache)))
-
-(ert-deftest a2ui-widget-mode-highlight-drops-invisible-text ()
-  (a2ui--clear-mode-highlight-cache)
-  (unwind-protect
-      (let ((highlighted
-             (a2ui--mode-highlight
-              "abc" 'fundamental-mode
-              (lambda ()
-                (put-text-property (+ (point-min) 1) (+ (point-min) 2)
-                                   'invisible 'org-modern))
-              nil)))
-        (should (equal (substring-no-properties highlighted) "ac")))
-    (a2ui--clear-mode-highlight-cache)))
-
-(ert-deftest a2ui-widget-mode-highlight-caches ()
-  (a2ui--clear-mode-highlight-cache)
-  (let ((calls 0)
-        (original (symbol-function 'a2ui--activate-mode)))
-    (unwind-protect
-        (cl-letf (((symbol-function 'a2ui--activate-mode)
-                   (lambda (mode)
-                     (setq calls (1+ calls))
-                     (funcall original mode))))
-          (let ((first (a2ui--mode-highlight "* Cached\n" 'org-mode))
-                (again (a2ui--mode-highlight "* Cached\n" 'org-mode))
-                (changed (a2ui--mode-highlight "* Changed\n" 'org-mode)))
-            (should (equal first again))
-            (should (stringp first))
-            (should (stringp changed))
-            (should (= calls 2))
-            (a2ui--clear-mode-highlight-cache)
-            (should (= (hash-table-count a2ui--mode-highlight-cache) 0))))
-      (a2ui--clear-mode-highlight-cache))))
+(ert-deftest vui-modes-org-view-toggle-from-indentation ()
+  (vui-modes-test--with-clean
+   (vui-modes-test--with-render
+       (vui-vstack :indent 2
+        (vui-modes-org-view vui-modes-test--org :key 'o1))
+     (goto-char (point-min))
+     (should (search-forward "* One" nil t))
+     (goto-char (line-beginning-position))
+     (should (vui-modes-org-view-toggle))
+     (vui-flush-sync)
+     (should (string-match-p "\\* One …" (buffer-string)))
+     (should-not (string-match-p "body1" (buffer-string))))))
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `./test/run-tests.sh "a2ui-widget-mode-highlight"`
+Run: `cd ../vui-modes.el && ./test/run-tests.sh "vui-modes-org-view-.*indent"`
 
-Expected: FAIL — the three tests error with `void-function a2ui--mode-highlight` (and the cache variable/clear function are also undefined).
+Expected: FAIL — both tests fail (navigation stays on `* One`, toggle returns nil), because properties are read at `line-beginning-position` which is the indent whitespace.
 
-- [ ] **Step 3: Implement the engine**
+- [ ] **Step 3: Fix the property lookup**
 
-Insert this block in `a2ui-widgets.el` immediately before `(provide 'a2ui-widgets)`:
+Insert this helper in `../vui-modes.el/vui-modes.el` immediately before `vui-modes--goto-property`:
 
 ```elisp
-;;;; Mode widgets
-
-(defvar a2ui--mode-highlight-cache (make-hash-table :test #'equal)
-  "Highlighted text cache for mode widgets, keyed by (MODE FLAGS TEXT).")
-
-(defconst a2ui--mode-highlight-cache-max 32
-  "Maximum number of entries kept in `a2ui--mode-highlight-cache'.")
-
-(defun a2ui--clear-mode-highlight-cache ()
-  "Clear the mode highlight cache."
-  (interactive)
-  (clrhash a2ui--mode-highlight-cache))
-
-(defun a2ui--mode-allowed-properties (position)
-  "Return allowlisted text properties at POSITION as a plist."
-  (let ((props nil))
-    (dolist (prop '(face display help-echo))
-      (let ((value (get-text-property position prop)))
-        (when value
-          (setq props (plist-put props prop value)))))
-    props))
-
-(defun a2ui--mode-extract ()
-  "Return the current buffer text with only widget-safe properties.
-Keep `face', `display' and `help-echo', and drop characters carrying an
-`invisible' property: the A2UI buffer has no invisibility spec, so
-text a mode hides would otherwise show up."
-  (let ((position (point-min))
-        (end (point-max))
-        (chunks nil))
-    (while (< position end)
-      (let* ((next (min (or (next-single-property-change
-                             position 'invisible nil end)
-                            end)
-                        (let ((boundary end))
-                          (dolist (prop '(face display help-echo))
-                            (setq boundary
-                                  (min boundary
-                                       (or (next-single-property-change
-                                            position prop nil end)
-                                           end))))
-                          boundary)))
-             (hidden (get-text-property position 'invisible)))
-        (unless hidden
-          (let ((text (buffer-substring-no-properties position next))
-                (props (a2ui--mode-allowed-properties position)))
-            (when props
-              (set-text-properties 0 (length text) props text))
-            (push text chunks)))
-        (setq position next)))
-    (apply #'concat (nreverse chunks))))
-
-(defun a2ui--mode-highlight (text mode &optional setup-fn flags)
-  "Return TEXT highlighted in MODE for a mode widget.
-SETUP-FN, when non-nil and MODE activates, runs in the temporary
-buffer before font-lock.  FLAGS is part of the cache key.  Only
-`face', `display' and `help-echo' survive; text hidden by an
-`invisible' property is removed."
-  (let* ((text (if (stringp text)
-                   (replace-regexp-in-string
-                    "\n+\\'" ""
-                    (replace-regexp-in-string "\r\n?" "\n" text))
-                 ""))
-         (key (list mode flags text)))
-    (if (string-empty-p text)
-        ""
-      (or (gethash key a2ui--mode-highlight-cache)
-          (let ((result
-                 (with-temp-buffer
-                   (insert text)
-                   (when (a2ui--activate-mode mode)
-                     (when setup-fn
-                       (condition-case nil
-                           (funcall setup-fn)
-                         (error nil)))
-                     (setq-local font-lock-mode nil)
-                     (condition-case nil
-                         (font-lock-ensure)
-                       (error nil)))
-                   (a2ui--mode-extract))))
-            (when (>= (hash-table-count a2ui--mode-highlight-cache)
-                      a2ui--mode-highlight-cache-max)
-              (clrhash a2ui--mode-highlight-cache))
-            (puthash key result a2ui--mode-highlight-cache)
-            result)))))
+(defun vui-modes--line-content-position (position)
+  "Return the first non-whitespace position on the line at POSITION."
+  (save-excursion
+    (goto-char position)
+    (beginning-of-line)
+    (skip-chars-forward " \t")
+    (point)))
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+Replace `vui-modes--goto-property` with:
 
-Run: `./test/run-tests.sh "a2ui-widget-mode-highlight"`
+```elisp
+(defun vui-modes--goto-property (property direction)
+  "Move to the nearest line with PROPERTY in DIRECTION, staying in this widget.
+Search stays within the keyed widget instance at point; returns non-nil
+when point moved."
+  (let ((key (vui-key-at (point)))
+        (found nil)
+        (continue t))
+    (when key
+      (save-excursion
+        (beginning-of-line)
+        (while (and (not found) continue
+                    (zerop (forward-line direction))
+                    (not (eobp)))
+          (let ((position (vui-modes--line-content-position (point))))
+            (cond
+             ((not (equal (vui-key-at position) key))
+              (setq continue nil))
+             ((get-text-property position property)
+              (setq found position))))))
+      (when found
+        (goto-char found)
+        t))))
+```
 
-Expected: PASS — `Ran 3 tests, 3 results as expected`.
+Replace `vui-modes--property-at-point` with:
+
+```elisp
+(defun vui-modes--property-at-point (property)
+  "Return text PROPERTY on the line at point, or nil."
+  (or (get-text-property (point) property)
+      (get-text-property (line-beginning-position) property)
+      (get-text-property (vui-modes--line-content-position (point))
+                         property)))
+```
+
+- [ ] **Step 4: Run the focused tests to verify they pass**
+
+Run: `cd ../vui-modes.el && ./test/run-tests.sh "vui-modes-org-view-.*indent"`
+
+Expected: PASS — `Ran 2 tests, 2 results as expected`.
+
+- [ ] **Step 5: Run the sibling full suite and compile gate**
+
+Run:
+
+```sh
+cd ../vui-modes.el
+./test/run-tests.sh | grep '^Ran'
+grep -c '^(ert-deftest' test/vui-modes-test.el
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}" emacs --batch -Q -L . -L "$VUI_DIR" \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile vui-modes.el vui-modes-pkg.el
+rm -f *.elc test/*.elc
+```
+
+Expected: both counts are 46; byte compilation prints no warnings; `.elc` removed.
+
+- [ ] **Step 6: Commit in the `../vui-modes.el` repository**
+
+Run:
+
+```sh
+cd ../vui-modes.el
+git add vui-modes.el test/vui-modes-test.el
+git commit -m "fix(org-view): read heading properties past container indentation"
+```
+
+---
+
+### Task 1: Зависимость `vui-modes` и загрузка в тестах
+
+**Files:**
+- Modify: `a2ui.el:7`, `a2ui-core.el:7`, `a2ui-render.el:7`, `a2ui-widgets.el:7`, `a2ui-transport-a2a.el:7`, `a2ui-transport-mcp.el:7`, `a2ui-pkg.el:7` и `define-package`
+- Modify: `a2ui-widgets.el` (добавить `(require 'vui-modes)` после `(require 'vui)`)
+- Modify: `test/run-tests.sh`
+- Test: `test/a2ui-test.el`
+
+**Interfaces:**
+- Consumes: пакет `vui-modes` 0.1.0 с `vui-modes-org-view`, `vui-mode-propertize`.
+- Produces: `VUI_MODES_DIR` (по умолчанию `../vui-modes.el`), загрузка `vui-modes` во всех прогонах; ERT-тест `a2ui-widget-vui-modes-dependency`.
+
+- [ ] **Step 1: Write the failing test**
+
+Insert a new section in `test/a2ui-test.el` immediately before `;;; Interactive widgets`:
+
+```elisp
+;;; Mode widgets
+
+(ert-deftest a2ui-widget-vui-modes-dependency ()
+  (require 'vui-modes)
+  (should (fboundp 'vui-modes-org-view))
+  (should (fboundp 'vui-modes-org-view-map))
+  (should (fboundp 'vui-mode-propertize)))
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `./test/run-tests.sh "a2ui-widget-vui-modes-dependency"`
+
+Expected: FAIL with `Cannot open load file: No such file or directory, vui-modes` (the runner has no load path for it yet).
+
+- [ ] **Step 3: Add the dependency, require and test runner path**
+
+Change the `Package-Requires` header in all seven files (`a2ui.el`, `a2ui-core.el`, `a2ui-render.el`, `a2ui-widgets.el`, `a2ui-transport-a2a.el`, `a2ui-transport-mcp.el`, `a2ui-pkg.el`) from:
+
+```elisp
+;; Package-Requires: ((emacs "29.4") (vui "1.4.0"))
+```
+
+to:
+
+```elisp
+;; Package-Requires: ((emacs "29.4") (vui "1.4.0") (vui-modes "0.1.0"))
+```
+
+In `a2ui-pkg.el`, change the `define-package` dependency list from:
+
+```elisp
+  '((emacs "29.4") (vui "1.4.0"))
+```
+
+to:
+
+```elisp
+  '((emacs "29.4") (vui "1.4.0") (vui-modes "0.1.0"))
+```
+
+In `a2ui-widgets.el`, after `(require 'vui)` add:
+
+```elisp
+(require 'vui-modes)
+```
+
+Replace `test/run-tests.sh` with:
+
+```sh
+#!/bin/sh
+# Run the ERT suite. Optional argument is an ERT selector: a regexp
+# matched against test names, or a test name/substring. Default: all.
+set -eu
+cd "$(dirname "$0")/.."
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+if [ ! -f "$VUI_DIR/vui.el" ]; then
+  echo "vui.el not found in $VUI_DIR (set VUI_DIR to your vui.el checkout)" >&2
+  exit 1
+fi
+if [ ! -f "$VUI_MODES_DIR/vui-modes.el" ]; then
+  echo "vui-modes.el not found in $VUI_MODES_DIR (set VUI_MODES_DIR to your vui-modes.el checkout)" >&2
+  exit 1
+fi
+if [ "$#" -gt 0 ]; then
+  A2UI_TEST_SELECTOR="$1" exec emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" -L test \
+    -l ert -l test/a2ui-test.el \
+    --eval '(ert-run-tests-batch-and-exit (getenv "A2UI_TEST_SELECTOR"))'
+fi
+exec emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" -L test -l ert -l test/a2ui-test.el \
+  --eval '(ert-run-tests-batch-and-exit t)'
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `./test/run-tests.sh "a2ui-widget-vui-modes-dependency"`
+
+Expected: PASS — `Ran 1 test, 1 result as expected`.
 
 - [ ] **Step 5: Run the compilation gate and remove byte-compiled files**
 
@@ -209,37 +263,41 @@ Run:
 
 ```sh
 VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
-emacs --batch -Q -L . -L "$VUI_DIR" \
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
   --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
      a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
 rm -f *.elc test/*.elc
 ```
 
-Expected: no compiler warnings and no errors; `.elc` files are removed.
+Expected: no compiler warnings or errors; `.elc` files are removed.
 
 - [ ] **Step 6: Commit**
 
 ```sh
-git add a2ui-widgets.el test/a2ui-test.el
-git commit -m "feat(widgets): add mode highlight engine for read-only mode widgets"
+git add a2ui.el a2ui-core.el a2ui-render.el a2ui-widgets.el \
+  a2ui-transport-a2a.el a2ui-transport-mcp.el a2ui-pkg.el \
+  test/run-tests.sh test/a2ui-test.el
+git commit -m "feat(deps): depend on vui-modes and load it in the test runner"
 ```
 
 ---
 
-### Task 2: OrgView projection, highlighting, schema and registration
+### Task 2: Компонент `OrgView`, интеграционные тесты и документация
 
 **Files:**
-- Modify: `a2ui-widgets.el`
-- Test: `test/a2ui-test.el`
+- Modify: `a2ui-widgets.el` (добавить раздел `;;;; OrgView` перед `(provide 'a2ui-widgets)`)
+- Modify: `test/a2ui-test.el` (дополнить раздел `;;; Mode widgets`, обновить `a2ui-client-capabilities-inline-catalog` и `a2ui-widget-extensions-catalog-isolation`)
+- Modify: `README.org`, `AGENTS.md`, `docs/testing.md`
 
 **Interfaces:**
-- Consumes: `a2ui--mode-highlight`, `a2ui--activate-mode`, `vui-defcomponent`, `vui-component`, `vui-vstack`, `vui-text`, `a2ui-node-string`, `a2ui--widget-key`, `a2ui-register-component`.
-- Produces: `a2ui-org-view--highlight (TEXT)`, `a2ui-org-view--heading-level (LINE)`, `a2ui-org-view--split-lines (TEXT)`, `a2ui-org-view--project (TEXT COLLAPSED)` returning a list of propertized line strings, component `a2ui-org-view (text)` with `:state ((collapsed nil))`, and A2UI component `"OrgView"` in `a2ui-catalog-extensions` with schema `{"type":"object","properties":{"text":{"type":["string","object"]}},"required":["text"]}`.
+- Consumes: `vui-modes-org-view (TEXT &key keymap key)` и `a2ui-node-string`, `a2ui--widget-key`, `a2ui-register-component`.
+- Produces: компонент `OrgView` в `a2ui-catalog-extensions` со схемой `{"type":"object","properties":{"text":{"type":["string","object"]}},"required":["text"]}`; 10 новых ERT-тестов (итого 11 с Task 1).
 
-- [ ] **Step 1: Write the failing tests and update catalog assertions**
+- [ ] **Step 1: Write the failing tests and update catalog tests**
 
-Insert this helper and tests in `test/a2ui-test.el` in the `;;; Mode widgets` section, after `a2ui-widget-mode-highlight-caches` (before `;;; Interactive widgets`):
+Insert these helpers and tests in `test/a2ui-test.el` in the `;;; Mode widgets` section, after `a2ui-widget-vui-modes-dependency` (before `;;; Interactive widgets`):
 
 ```elisp
 (defun a2ui-test--org-view-surface (text)
@@ -257,12 +315,14 @@ Insert this helper and tests in `test/a2ui-test.el` in the `;;; Mode widgets` se
       (should (string-match-p "body" (buffer-string)))
       (goto-char (point-min))
       (search-forward "* Heading")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'org-level-1))
+      (should (memq 'org-level-1
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face))))
       (goto-char (point-min))
       (search-forward "** Sub")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'org-level-2)))))
+      (should (memq 'org-level-2
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face)))))))
 
 (ert-deftest a2ui-widget-org-view-renders-data-model-binding ()
   (let* ((result (a2ui-test--render-surface
@@ -296,25 +356,161 @@ Insert this helper and tests in `test/a2ui-test.el` in the `;;; Mode widgets` se
     (with-current-buffer buffer
       (goto-char (point-min))
       (search-forward "pre")
-      (should-not (get-text-property (match-beginning 0) 'a2ui-org-path))
+      (should-not (get-text-property (match-beginning 0)
+                                     'vui-modes-org-path))
       (goto-char (point-min))
       (search-forward "* One")
-      (should (equal (get-text-property (match-beginning 0) 'a2ui-org-path)
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
                      '(0)))
-      (should (= (get-text-property (match-beginning 0) 'a2ui-org-heading) 1))
+      (should (= (get-text-property (match-beginning 0)
+                                    'vui-modes-org-heading)
+                 1))
       (goto-char (point-min))
       (search-forward "body one")
-      (should (equal (get-text-property (match-beginning 0) 'a2ui-org-path)
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
                      '(0)))
-      (should-not (get-text-property (match-beginning 0) 'a2ui-org-heading))
+      (should-not (get-text-property (match-beginning 0)
+                                     'vui-modes-org-heading))
       (goto-char (point-min))
       (search-forward "** Sub")
-      (should (equal (get-text-property (match-beginning 0) 'a2ui-org-path)
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
                      '(0 0)))
-      (should (= (get-text-property (match-beginning 0) 'a2ui-org-heading) 2)))))
+      (should (= (get-text-property (match-beginning 0)
+                                    'vui-modes-org-heading)
+                 2)))))
+
+(ert-deftest a2ui-widget-org-view-folds-heading-with-tab ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "intro\n* One\nbody one\n* Two\nbody two"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((before (a2ui--surface-data surface))
+            (dispatched nil))
+        (goto-char (point-min))
+        (search-forward "* One")
+        (goto-char (match-beginning 0))
+        (cl-letf (((symbol-function 'a2ui-dispatch-action)
+                   (lambda (&rest _)
+                     (setq dispatched t)
+                     nil)))
+          (call-interactively (key-binding (kbd "TAB")))
+          (vui-flush-sync))
+        (should (string-match-p "intro" (buffer-string)))
+        (should (string-match-p "\\* One …" (buffer-string)))
+        (should-not (string-match-p "body one" (buffer-string)))
+        (should (string-match-p "body two" (buffer-string)))
+        (should-not dispatched)
+        (should (equal (a2ui--surface-data surface) before))
+        (goto-char (point-min))
+        (search-forward "* One")
+        (goto-char (match-beginning 0))
+        (call-interactively (key-binding (kbd "TAB")))
+        (vui-flush-sync)
+        (should (string-match-p "body one" (buffer-string)))))))
+
+(ert-deftest a2ui-widget-org-view-folds-nested-heading ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "* One\nbody one\n** Sub\nsub body\n* Two\nbody two"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "** Sub")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should (string-match-p "\\*\\* Sub …" (buffer-string)))
+      (should-not (string-match-p "sub body" (buffer-string)))
+      (should (string-match-p "body one" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "* One")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should-not (string-match-p "\\*\\* Sub" (buffer-string)))
+      (should-not (string-match-p "body one" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-navigation-stays-in-widget ()
+  (let* ((result (a2ui-test--render-surface
+                  (format "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"OrgView\",\"text\":%s},{\"id\":\"b\",\"component\":\"OrgView\",\"text\":%s}]"
+                          (a2ui-json-serialize
+                           "* One\nbody\n** Sub\nsub body\n* Two\nbody two")
+                          (a2ui-json-serialize
+                           "* Next widget\nnext body"))))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "* One")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\*\\* Sub"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\* Two"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\* Two"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "p")))
+      (should (string-match-p
+               "\\*\\* Sub"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position)))))))
+
+(ert-deftest a2ui-widget-org-view-keymap-keeps-base-keys ()
+  (let* ((result (a2ui-test--org-view-surface "* Heading\nbody"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "* Heading")
+      (goto-char (match-beginning 0))
+      (should (eq (key-binding (kbd "TAB")) 'vui-modes-org-view-toggle))
+      (should (eq (key-binding (kbd "<tab>")) 'vui-modes-org-view-toggle))
+      (should (eq (key-binding (kbd "n"))
+                  'vui-modes-org-view-next-heading))
+      (should (eq (key-binding (kbd "p"))
+                  'vui-modes-org-view-prev-heading))
+      (should (eq (key-binding (kbd "q")) 'vui-quit))
+      (should (eq (key-binding (kbd "g")) 'a2ui--refresh-or-insert))
+      (should-not (lookup-key (get-char-property (point) 'keymap)
+                              (kbd "C-c"))))))
+
+(ert-deftest a2ui-widget-org-view-empty-text-renders-nothing ()
+  (let* ((result (a2ui-test--org-view-surface "  \n  "))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "── \\[s\\] ──" (buffer-string)))
+      (should-not (string-match-p "invalid\\|unknown" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-works-without-org-modern ()
+  (let* ((vui-modes-org-modern nil)
+         (result (a2ui-test--org-view-surface
+                  "* One\nbody one\n* Two\nbody two"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "\\* One" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "* One")
+      (should (memq 'org-level-1
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face))))
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should-not (string-match-p "body one" (buffer-string)))
+      (should (string-match-p "body two" (buffer-string))))))
 ```
 
-In `a2ui-client-capabilities-inline-catalog`, replace the line:
+In `a2ui-client-capabilities-inline-catalog`, replace:
 
 ```elisp
                (catalog (aref inline 0))
@@ -358,493 +554,40 @@ Replace the body of `a2ui-widget-extensions-catalog-isolation` with:
 
 Run: `./test/run-tests.sh "a2ui-widget-org-view"`
 
-Expected: FAIL — the four new tests fail because component `OrgView` is not registered (the rendered surface reports unknown component or validation fails differently), and the projection/annotation assertions fail.
+Expected: FAIL — all ten tests fail because component `OrgView` is not registered (the rendered surface reports an unknown component and the validation test reports a different marker).
 
 Run: `./test/run-tests.sh "a2ui-widget-extensions-catalog-isolation"`
 
-Expected: FAIL — `OrgView` is missing from `a2ui-list-components a2ui-catalog-extensions` and `a2ui-catalog-extensions` is not in `a2ui--inline-catalog-names`.
+Expected: FAIL — `OrgView` missing from `a2ui-list-components a2ui-catalog-extensions` and catalog not inline-advertised.
 
 Run: `./test/run-tests.sh "a2ui-client-capabilities-inline-catalog"`
 
-Expected: PASS — this assertion change only makes catalog lookup order-independent.
+Expected: PASS — the `catalogId` lookup change is order-independent and should already pass.
 
-- [ ] **Step 3: Implement OrgView projection and registration**
+- [ ] **Step 3: Register the OrgView component**
 
-Insert this block in `a2ui-widgets.el` in the `;;;; Mode widgets` section, after `a2ui--mode-highlight` and before `(provide 'a2ui-widgets)`:
+Insert this block in `a2ui-widgets.el` immediately before `(provide 'a2ui-widgets)`:
 
 ```elisp
-(defun a2ui-org-view--highlight (text)
-  "Return Org TEXT highlighted for OrgView."
-  (a2ui--mode-highlight text 'org-mode))
-
-(defun a2ui-org-view--heading-level (line)
-  "Return the Org heading level of LINE, or nil."
-  (when (and (stringp line)
-             (string-match "\\`\\(\\*+\\)[ \t]" line))
-    (length (match-string 1 line))))
-
-(defun a2ui-org-view--split-lines (text)
-  "Split highlighted TEXT into lines."
-  (if (string-empty-p text)
-      nil
-    (split-string text "\n")))
-
-(defun a2ui-org-view--project (text collapsed)
-  "Return propertized lines of Org TEXT with COLLAPSED headings folded.
-Each heading has a path of sibling indices; a line belongs to its
-heading and carries `a2ui-org-path', and heading lines also carry
-`a2ui-org-heading'.  A folded heading keeps its line with a trailing
-ellipsis; its body is omitted."
-  (let* ((lines (a2ui-org-view--split-lines (a2ui-org-view--highlight text)))
-         (stack nil)
-         (counts (make-hash-table :test #'equal))
-         (result nil))
-    (dolist (line lines)
-      (let ((level (a2ui-org-view--heading-level line)))
-        (if level
-            (progn
-              (while (and stack (>= (nth 0 (car stack)) level))
-                (setq stack (cdr stack)))
-              (let* ((parent (and stack (nth 1 (car stack))))
-                     (index (gethash parent counts 0))
-                     (path (append parent (list index)))
-                     (hidden (seq-some (lambda (entry)
-                                         (member (nth 1 entry) collapsed))
-                                       stack)))
-                (puthash parent (1+ index) counts)
-                (push (list level path) stack)
-                (unless hidden
-                  (let ((output (copy-sequence line)))
-                    (when (member path collapsed)
-                      (setq output
-                            (concat output
-                                    (propertize " …" 'face 'a2ui-muted))))
-                    (put-text-property 0 (length output)
-                                       'a2ui-org-path path output)
-                    (put-text-property 0 (length output)
-                                       'a2ui-org-heading level output)
-                    (push output result)))))
-          (let ((owner (and stack (nth 1 (car stack))))
-                (hidden (seq-some (lambda (entry)
-                                    (member (nth 1 entry) collapsed))
-                                  stack)))
-            (unless hidden
-              (let ((output (copy-sequence line)))
-                (when owner
-                  (put-text-property 0 (length output)
-                                     'a2ui-org-path owner output))
-                (push output result)))))))
-    (nreverse result)))
-
-(vui-defcomponent a2ui-org-view (text)
-  "Render Org TEXT read-only with heading folding."
-  :state ((collapsed nil))
-  :render
-  (let ((lines (a2ui-org-view--project text collapsed)))
-    (when lines
-      (vui-vstack
-       (mapcar (lambda (line) (vui-text line)) lines)))))
+;;;; OrgView
 
 (a2ui-register-component
  "OrgView"
  (lambda (node context surface)
-   (vui-component 'a2ui-org-view
-                  :key (a2ui--widget-key 'org-view)
-                  :text (a2ui-node-string node "text" context surface)))
+   (vui-modes-org-view (a2ui-node-string node "text" context surface)
+                       :key (a2ui--widget-key 'org-view)))
  :catalog a2ui-catalog-extensions
  :schema (a2ui-json-parse
           "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"text\"]}"))
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
-
-Run: `./test/run-tests.sh "a2ui-widget-org-view"`
-
-Expected: PASS — `Ran 4 tests, 4 results as expected`.
-
-Run: `./test/run-tests.sh "a2ui-widget-extensions-catalog-isolation"`
-
-Expected: PASS.
-
-Run: `./test/run-tests.sh "a2ui-client-capabilities-inline-catalog"`
-
-Expected: PASS.
-
-- [ ] **Step 5: Run the compilation gate and remove byte-compiled files**
-
-Run:
-
-```sh
-VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
-emacs --batch -Q -L . -L "$VUI_DIR" \
-  --eval '(setq byte-compile-error-on-warn t)' \
-  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
-     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
-rm -f *.elc test/*.elc
-```
-
-Expected: no compiler warnings and no errors; `.elc` files are removed.
-
-- [ ] **Step 6: Commit**
-
-```sh
-git add a2ui-widgets.el test/a2ui-test.el
-git commit -m "feat(widgets): add OrgView extension widget with schema"
-```
-
----
-
-### Task 3: Heading folding and keyboard commands
-
-**Files:**
-- Modify: `a2ui-widgets.el` (insert commands and keymap before `(vui-defcomponent a2ui-org-view ...)`; add `:keymap` to the vstack in the component render)
-- Test: `test/a2ui-test.el`
-
-**Interfaces:**
-- Consumes: `a2ui-org-view--project`, `a2ui-org-path` and `a2ui-org-heading` text properties, `vui-key-at`, `vui-get-instance-by-key`, `vui-set-state`.
-- Produces: `a2ui-org-view--property-at-point (PROPERTY)`, `a2ui-org-view-toggle`, `a2ui-org-view--goto-heading (DIRECTION)`, `a2ui-org-view-next-heading`, `a2ui-org-view-prev-heading`, `a2ui-org-view-map` with `TAB`/`<tab>` -> toggle, `n` -> next heading, `p` -> previous heading.
-
-- [ ] **Step 1: Write the failing tests**
-
-Insert these tests in `test/a2ui-test.el` in the `;;; Mode widgets` section, after `a2ui-widget-org-view-annotates-headings-and-body` (before `;;; Interactive widgets`):
-
-```elisp
-(ert-deftest a2ui-widget-org-view-folds-heading-with-tab ()
-  (let* ((result (a2ui-test--org-view-surface
-                  "intro\n* One\nbody one\n* Two\nbody two"))
-         (buffer (nth 1 result))
-         (surface (nth 2 result)))
-    (with-current-buffer buffer
-      (let ((before (a2ui--surface-data surface))
-            (dispatched nil)
-            (activations 0)
-            (original (symbol-function 'a2ui--activate-mode)))
-        (goto-char (point-min))
-        (search-forward "* One")
-        (goto-char (match-beginning 0))
-        (cl-letf (((symbol-function 'a2ui-dispatch-action)
-                   (lambda (&rest _)
-                     (setq dispatched t)
-                     nil))
-                  ((symbol-function 'a2ui--activate-mode)
-                   (lambda (mode)
-                     (setq activations (1+ activations))
-                     (funcall original mode))))
-          (call-interactively (key-binding (kbd "TAB")))
-          (vui-flush-sync))
-        (should (string-match-p "intro" (buffer-string)))
-        (should (string-match-p "\\* One …" (buffer-string)))
-        (should-not (string-match-p "body one" (buffer-string)))
-        (should (string-match-p "body two" (buffer-string)))
-        (should-not dispatched)
-        (should (= activations 0))
-        (should (equal (a2ui--surface-data surface) before))
-        (goto-char (point-min))
-        (search-forward "* One")
-        (goto-char (match-beginning 0))
-        (call-interactively (key-binding (kbd "TAB")))
-        (vui-flush-sync)
-        (should (string-match-p "body one" (buffer-string)))))))
-
-(ert-deftest a2ui-widget-org-view-folds-nested-heading ()
-  (let* ((result (a2ui-test--org-view-surface
-                  "* One\nbody one\n** Sub\nsub body\n* Two\nbody two"))
-         (buffer (nth 1 result)))
-    (with-current-buffer buffer
-      (goto-char (point-min))
-      (search-forward "** Sub")
-      (goto-char (match-beginning 0))
-      (call-interactively (key-binding (kbd "TAB")))
-      (vui-flush-sync)
-      (should (string-match-p "\\*\\* Sub …" (buffer-string)))
-      (should-not (string-match-p "sub body" (buffer-string)))
-      (should (string-match-p "body one" (buffer-string)))
-      (goto-char (point-min))
-      (search-forward "* One")
-      (goto-char (match-beginning 0))
-      (call-interactively (key-binding (kbd "TAB")))
-      (vui-flush-sync)
-      (should-not (string-match-p "\\*\\* Sub" (buffer-string)))
-      (should-not (string-match-p "body one" (buffer-string))))))
-
-(ert-deftest a2ui-widget-org-view-navigation-stays-in-widget ()
-  (let* ((result (a2ui-test--render-surface
-                  (format "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"OrgView\",\"text\":%s},{\"id\":\"b\",\"component\":\"OrgView\",\"text\":%s}]"
-                          (a2ui-json-serialize "* One\nbody\n** Sub\nsub body\n* Two\nbody two")
-                          (a2ui-json-serialize "* Next widget\nnext body"))))
-         (buffer (nth 1 result)))
-    (with-current-buffer buffer
-      (goto-char (point-min))
-      (search-forward "* One")
-      (goto-char (match-beginning 0))
-      (call-interactively (key-binding (kbd "n")))
-      (should (string-match-p "\\*\\* Sub"
-                              (buffer-substring-no-properties
-                               (line-beginning-position)
-                               (line-end-position))))
-      (call-interactively (key-binding (kbd "n")))
-      (should (string-match-p "\\* Two"
-                              (buffer-substring-no-properties
-                               (line-beginning-position)
-                               (line-end-position))))
-      (call-interactively (key-binding (kbd "n")))
-      (should (string-match-p "\\* Two"
-                              (buffer-substring-no-properties
-                               (line-beginning-position)
-                               (line-end-position))))
-      (call-interactively (key-binding (kbd "p")))
-      (should (string-match-p "\\*\\* Sub"
-                              (buffer-substring-no-properties
-                               (line-beginning-position)
-                               (line-end-position)))))))
-
-(ert-deftest a2ui-widget-org-view-keymap-keeps-base-keys ()
-  (let* ((result (a2ui-test--org-view-surface "* Heading\nbody"))
-         (buffer (nth 1 result)))
-    (with-current-buffer buffer
-      (goto-char (point-min))
-      (search-forward "* Heading")
-      (goto-char (match-beginning 0))
-      (should (eq (key-binding (kbd "TAB")) 'a2ui-org-view-toggle))
-      (should (eq (key-binding (kbd "<tab>")) 'a2ui-org-view-toggle))
-      (should (eq (key-binding (kbd "n")) 'a2ui-org-view-next-heading))
-      (should (eq (key-binding (kbd "p")) 'a2ui-org-view-prev-heading))
-      (should (eq (key-binding (kbd "q")) 'vui-quit))
-      (should (eq (key-binding (kbd "g")) 'a2ui--refresh-or-insert)))))
-```
-
-- [ ] **Step 2: Run the tests to verify they fail**
-
-Run: `./test/run-tests.sh "a2ui-widget-org-view"`
-
-Expected: FAIL — the four new tests fail because the OrgView text does not carry `a2ui-org-view-map` and the commands are not defined.
-
-- [ ] **Step 3: Implement the commands, keymap and component wiring**
-
-Insert this block in `a2ui-widgets.el` in the `;;;; Mode widgets` section immediately before `(vui-defcomponent a2ui-org-view ...)`:
-
-```elisp
-(defun a2ui-org-view--property-at-point (property)
-  "Return text PROPERTY on the line at point, or nil."
-  (or (get-text-property (point) property)
-      (get-text-property (line-beginning-position) property)))
-
-(defun a2ui-org-view-toggle ()
-  "Fold or unfold the Org heading at point."
-  (interactive)
-  (let* ((path (a2ui-org-view--property-at-point 'a2ui-org-path))
-         (heading (a2ui-org-view--property-at-point 'a2ui-org-heading))
-         (instance (and path heading
-                        (vui-get-instance-by-key
-                         (vui-key-at) nil 'a2ui-org-view))))
-    (when instance
-      (vui-set-state :collapsed
-                     (lambda (collapsed)
-                       (if (member path collapsed)
-                           (seq-remove (lambda (item) (equal item path))
-                                       collapsed)
-                         (cons path collapsed)))
-                     instance))))
-
-(defun a2ui-org-view--goto-heading (direction)
-  "Move to the next Org heading in DIRECTION, staying in this widget.
-Return non-nil when point moved."
-  (let ((key (vui-key-at (point)))
-        (found nil))
-    (when key
-      (save-excursion
-        (beginning-of-line)
-        (while (and (not found)
-                    (zerop (forward-line direction))
-                    (not (eobp))
-                    (equal (vui-key-at (line-beginning-position)) key))
-          (when (get-text-property (line-beginning-position)
-                                   'a2ui-org-heading)
-            (setq found (line-beginning-position)))))
-      (when found
-        (goto-char found)
-        t))))
-
-(defun a2ui-org-view-next-heading ()
-  "Move to the next Org heading inside the current OrgView."
-  (interactive)
-  (a2ui-org-view--goto-heading 1))
-
-(defun a2ui-org-view-prev-heading ()
-  "Move to the previous Org heading inside the current OrgView."
-  (interactive)
-  (a2ui-org-view--goto-heading -1))
-
-(defvar a2ui-org-view-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "TAB") #'a2ui-org-view-toggle)
-    (define-key map (kbd "<tab>") #'a2ui-org-view-toggle)
-    (define-key map (kbd "n") #'a2ui-org-view-next-heading)
-    (define-key map (kbd "p") #'a2ui-org-view-prev-heading)
-    map)
-  "Keymap active over `OrgView' text.
-Only folding and heading navigation are bound; other keys fall through
-to the buffer's modes.")
-```
-
-Then change the `:render` form of `a2ui-org-view` from:
-
-```elisp
-  (let ((lines (a2ui-org-view--project text collapsed)))
-    (when lines
-      (vui-vstack
-       (mapcar (lambda (line) (vui-text line)) lines)))))
-```
-
-to:
-
-```elisp
-  (let ((lines (a2ui-org-view--project text collapsed)))
-    (when lines
-      (vui-vstack
-       :keymap a2ui-org-view-map
-       (mapcar (lambda (line) (vui-text line)) lines)))))
-```
-
-- [ ] **Step 4: Run the tests to verify they pass**
-
-Run: `./test/run-tests.sh "a2ui-widget-org-view"`
-
-Expected: PASS — `Ran 8 tests, 8 results as expected`.
-
-- [ ] **Step 5: Run the compilation gate and remove byte-compiled files**
-
-Run:
-
-```sh
-VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
-emacs --batch -Q -L . -L "$VUI_DIR" \
-  --eval '(setq byte-compile-error-on-warn t)' \
-  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
-     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
-rm -f *.elc test/*.elc
-```
-
-Expected: no compiler warnings and no errors; `.elc` files are removed.
-
-- [ ] **Step 6: Commit**
-
-```sh
-git add a2ui-widgets.el test/a2ui-test.el
-git commit -m "feat(widgets): add OrgView heading folding and keyboard commands"
-```
-
----
-
-### Task 4: Optional org-modern support, documentation and final gates
-
-**Files:**
-- Modify: `a2ui-widgets.el`
-- Modify: `test/a2ui-test.el`
-- Modify: `README.org`
-- Modify: `AGENTS.md`
-- Modify: `docs/testing.md`
-
-**Interfaces:**
-- Consumes: `a2ui--mode-highlight`, `a2ui--clear-mode-highlight-cache`, `a2ui-org-view--highlight`.
-- Produces: `a2ui-org-view-org-modern` (`defcustom`, default `t`, `:set` clears highlight cache), `a2ui-org-view--org-modern-available-p`, `a2ui-org-view--enable-org-modern`; `a2ui-org-view--highlight` now passes the setup function and `(a2ui-org-view-org-modern (featurep 'org-modern))` flags to the engine.
-
-- [ ] **Step 1: Write the failing tests**
-
-Insert these tests in `test/a2ui-test.el` in the `;;; Mode widgets` section, after `a2ui-widget-org-view-keymap-keeps-base-keys` (before `;;; Interactive widgets`):
-
-```elisp
-(ert-deftest a2ui-widget-org-view-works-without-org-modern ()
-  (let* ((a2ui-org-view-org-modern nil)
-         (result (a2ui-test--org-view-surface
-                  "* One\nbody one\n* Two\nbody two"))
-         (buffer (nth 1 result)))
-    (with-current-buffer buffer
-      (should (string-match-p "\\* One" (buffer-string)))
-      (goto-char (point-min))
-      (search-forward "* One")
-      (goto-char (match-beginning 0))
-      (call-interactively (key-binding (kbd "TAB")))
-      (vui-flush-sync)
-      (should-not (string-match-p "body one" (buffer-string)))
-      (should (string-match-p "body two" (buffer-string))))))
-
-(ert-deftest a2ui-widget-org-view-flag-change-clears-highlight-cache ()
-  (a2ui--clear-mode-highlight-cache)
-  (let ((original a2ui-org-view-org-modern))
-    (unwind-protect
-        (progn
-          (a2ui--mode-highlight "cache entry" 'fundamental-mode nil nil)
-          (should (> (hash-table-count a2ui--mode-highlight-cache) 0))
-          (customize-set-variable 'a2ui-org-view-org-modern (not original))
-          (should (= (hash-table-count a2ui--mode-highlight-cache) 0)))
-      (customize-set-variable 'a2ui-org-view-org-modern original))))
-
-(ert-deftest a2ui-widget-org-view-org-modern-decorations ()
-  (skip-unless (require 'org-modern nil t))
-  (let* ((a2ui-org-view-org-modern t)
-         (result (a2ui-test--org-view-surface "- bullet\nbody"))
-         (buffer (nth 1 result)))
-    (with-current-buffer buffer
-      (goto-char (point-min))
-      (search-forward "- bullet")
-      (should (get-text-property (match-beginning 0) 'display)))))
-```
-
-- [ ] **Step 2: Run the tests to verify they fail**
-
-Run: `./test/run-tests.sh "a2ui-widget-org-view"`
-
-Expected: FAIL — `a2ui-widget-org-view-flag-change-clears-highlight-cache` fails because the cache is not cleared (and `a2ui-org-view-org-modern` has no setter yet); `a2ui-widget-org-view-org-modern-decorations` fails if `org-modern` is installed or is skipped if it is absent. `a2ui-widget-org-view-works-without-org-modern` is a guard and may already pass.
-
-- [ ] **Step 3: Implement optional org-modern support**
-
-Insert this block in `a2ui-widgets.el` in the `;;;; Mode widgets` section immediately before `(defun a2ui-org-view--highlight ...)`:
-
-```elisp
-(defcustom a2ui-org-view-org-modern t
-  "When non-nil, use `org-modern' in `OrgView' when it is installed."
-  :type 'boolean
-  :group 'a2ui
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (when (fboundp 'a2ui--clear-mode-highlight-cache)
-           (a2ui--clear-mode-highlight-cache))))
-
-(declare-function org-modern-mode "org-modern" (&optional arg))
-
-(defun a2ui-org-view--org-modern-available-p ()
-  "Return non-nil when `org-modern' is enabled and can be loaded."
-  (and a2ui-org-view-org-modern
-       (require 'org-modern nil t)
-       (fboundp 'org-modern-mode)))
-
-(defun a2ui-org-view--enable-org-modern ()
-  "Enable `org-modern-mode' in the current highlighting buffer."
-  (when (a2ui-org-view--org-modern-available-p)
-    (org-modern-mode 1)))
-```
-
-Then replace `a2ui-org-view--highlight`:
-
-```elisp
-(defun a2ui-org-view--highlight (text)
-  "Return Org TEXT highlighted for OrgView."
-  (a2ui--mode-highlight text 'org-mode))
-```
-
-with:
-
-```elisp
-(defun a2ui-org-view--highlight (text)
-  "Return Org TEXT highlighted for OrgView."
-  (a2ui--mode-highlight
-   text 'org-mode #'a2ui-org-view--enable-org-modern
-   (list a2ui-org-view-org-modern
-         (and a2ui-org-view-org-modern (featurep 'org-modern)))))
-```
-
 - [ ] **Step 4: Update documentation and test counts**
+
+In `README.org`, in Requirements, after the `vui.el` line add:
+
+```org
+- =vui-modes.el= 0.1.0 (declared in =Package-Requires=).
+```
 
 In `README.org`, replace:
 
@@ -858,11 +601,111 @@ with:
 ```org
 - =Badge=, =Progress=, =CodeBlock= and =OrgView= are extensions, not
   part of the standard catalog.  =OrgView= renders Org markup read-only
-  with =org-mode= highlighting (=org-modern= when installed) and =TAB=
-  heading folding; it reads only the data model, never files.
+  through =vui-modes= (with =org-mode= highlighting, =org-modern= when
+  installed, and =TAB= heading folding); it reads only the data model,
+  never files.
 ```
 
-In `AGENTS.md`, replace `# Unit tests (307 tests,` with `# Unit tests (321 tests,`.
+In `README.org`, replace:
+
+```org
+The runner loads =vui.el= from =VUI_DIR= (default =/tmp/vui-el=).  See
+```
+
+with:
+
+```org
+The runner loads =vui.el= from =VUI_DIR= (default =/tmp/vui-el=) and
+=vui-modes.el= from =VUI_MODES_DIR= (default =../vui-modes.el=).  See
+```
+
+In `AGENTS.md`, after the `vui.el` environment bullet add:
+
+```markdown
+- `vui-modes.el` **0.1.0** is a `Package-Requires` dependency. Batch tests
+  and the compile gate load it from a checkout at `$VUI_MODES_DIR` (default
+  `../vui-modes.el`); set `VUI_MODES_DIR` to your own checkout if it lives
+  elsewhere.
+```
+
+In `AGENTS.md`, replace `# Unit tests (307 tests, offline, no process or socket except the one` with `# Unit tests (318 tests, offline, no process or socket except the one`.
+
+In `AGENTS.md`, replace the compile gate block:
+
+```sh
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+emacs --batch -Q -L . -L "$VUI_DIR" \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+with:
+
+```sh
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+In `AGENTS.md`, replace:
+
+```markdown
+  do not add a new dependency: the package targets Emacs built-ins,
+  `vui.el` 1.4.0, and `curl`.
+```
+
+with:
+
+```markdown
+  do not add a new dependency: the package targets Emacs built-ins,
+  `vui.el` 1.4.0, `vui-modes.el` 0.1.0, and `curl`.
+```
+
+In `docs/testing.md`, replace:
+
+```markdown
+Everything below runs on GNU Emacs 29.4 or newer with `vui.el` 1.4.0, the
+system `curl` binary, and no other third-party Emacs packages.
+```
+
+with:
+
+```markdown
+Everything below runs on GNU Emacs 29.4 or newer with `vui.el` 1.4.0,
+`vui-modes.el` 0.1.0, the system `curl` binary, and no other third-party
+Emacs packages.
+```
+
+In `docs/testing.md`, replace:
+
+```markdown
+The runner loads `vui.el` from `$VUI_DIR`, defaulting to `/tmp/vui-el`,
+and exits 1 with an error if `vui.el` is missing. Point it at your
+checkout when it lives elsewhere:
+
+```sh
+VUI_DIR=/path/to/vui-el ./test/run-tests.sh
+```
+```
+
+with:
+
+```markdown
+The runner loads `vui.el` from `$VUI_DIR`, defaulting to `/tmp/vui-el`,
+and `vui-modes.el` from `$VUI_MODES_DIR`, defaulting to
+`../vui-modes.el`, and exits 1 with an error if either is missing. Point
+them at your checkouts when they live elsewhere:
+
+```sh
+VUI_DIR=/path/to/vui-el VUI_MODES_DIR=/path/to/vui-modes.el ./test/run-tests.sh
+```
+```
 
 In `docs/testing.md`, replace:
 
@@ -879,34 +722,13 @@ with:
 ```markdown
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
-(`a2ui-validation-*`), mode-widget highlighting and OrgView
-(`a2ui-widget-mode-highlight-*`, `a2ui-widget-org-view-*`), and frame
-logging (`a2ui-.*-logs-.*-frame`). The suite reports 321 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 321.
+(`a2ui-validation-*`), OrgView (`a2ui-widget-org-view-*`,
+`a2ui-widget-vui-modes-dependency`), and frame logging
+(`a2ui-.*-logs-.*-frame`). The suite reports 318 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 318.
 ```
 
-- [ ] **Step 5: Run the focused tests**
-
-Run: `./test/run-tests.sh "a2ui-widget-org-view"`
-
-Expected: PASS — `Ran 11 tests` with no unexpected results (the org-modern decoration test may report skipped when the package is unavailable).
-
-Run: `./test/run-tests.sh "a2ui-widget-mode-highlight"`
-
-Expected: PASS — `Ran 3 tests, 3 results as expected`.
-
-- [ ] **Step 6: Run the full suite, verify the count and run the compile gate**
-
-Run:
-
-```sh
-./test/run-tests.sh | grep '^Ran'
-grep -c '^(ert-deftest' test/a2ui-test.el
-```
-
-Expected: both outputs are `321` (the first line reads `Ran 321 tests...`).
-
-Then run:
+In `docs/testing.md`, replace the compile gate block:
 
 ```sh
 VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
@@ -917,11 +739,79 @@ emacs --batch -Q -L . -L "$VUI_DIR" \
 rm -f *.elc test/*.elc
 ```
 
-Expected: no compiler warnings and no errors; `.elc` files are removed.
+with:
+
+```sh
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+In `docs/testing.md`, replace:
+
+```markdown
+The gate also needs `vui.el` on the load path through `VUI_DIR` (default
+`/tmp/vui-el`). Exit status 0 with no output is the pass condition: the
+```
+
+with:
+
+```markdown
+The gate also needs `vui.el` on the load path through `VUI_DIR` (default
+`/tmp/vui-el`) and `vui-modes.el` through `VUI_MODES_DIR` (default
+`../vui-modes.el`). Exit status 0 with no output is the pass condition: the
+```
+
+- [ ] **Step 5: Run the focused tests**
+
+Run: `./test/run-tests.sh "a2ui-widget-org-view"`
+
+Expected: PASS — `Ran 10 tests, 10 results as expected`.
+
+Run: `./test/run-tests.sh "a2ui-widget-vui-modes-dependency"`
+
+Expected: PASS — `Ran 1 test, 1 result as expected`.
+
+Run: `./test/run-tests.sh "a2ui-widget-extensions-catalog-isolation"`
+
+Expected: PASS.
+
+Run: `./test/run-tests.sh "a2ui-client-capabilities-inline-catalog"`
+
+Expected: PASS.
+
+- [ ] **Step 6: Run the full suite, verify the count and run the compile gate**
+
+Run:
+
+```sh
+./test/run-tests.sh | grep '^Ran'
+grep -c '^(ert-deftest' test/a2ui-test.el
+```
+
+Expected: both show `318` (the first line reads `Ran 318 tests...`; no unexpected results).
+
+Then run:
+
+```sh
+VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
+  --eval '(setq byte-compile-error-on-warn t)' \
+  -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
+     a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
+rm -f *.elc test/*.elc
+```
+
+Expected: no compiler warnings or errors; `.elc` files are removed.
 
 - [ ] **Step 7: Commit**
 
 ```sh
 git add a2ui-widgets.el test/a2ui-test.el README.org AGENTS.md docs/testing.md
-git commit -m "feat(widgets): make OrgView org-modern optional and document it"
+git commit -m "feat(widgets): add OrgView adapter over vui-modes"
 ```

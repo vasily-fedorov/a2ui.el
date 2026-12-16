@@ -1,327 +1,211 @@
-# Дизайн: view-only виджет Org-разметки (`OrgView`) на движке проекции режимов
+# Дизайн: read-only Org-виджет (`OrgView`) на базе `vui-modes.el`
 
-Дата: 2026-12-16. Область: `a2ui-widgets.el` (новый раздел «Mode widgets»),
-`test/a2ui-test.el`, `README.org`. Ядро протокола (`a2ui-core.el`), рендерер
-(`a2ui-render.el`), транспорты и `Package-Requires` не меняются.
+Дата: 2026-12-16 (пересмотр предыдущей редакции). Область: `a2ui.el`,
+`a2ui-pkg.el`, заголовки `Package-Requires` всех модулей, `a2ui-widgets.el`,
+`test/run-tests.sh`, `test/a2ui-test.el`, `README.org`, `AGENTS.md`,
+`docs/testing.md`. Предварительная правка в соседнем пакете
+`../vui-modes.el` (`vui-modes.el` и его тесты). Ядро протокола
+(`a2ui-core.el`), рендерер (`a2ui-render.el`) и транспорты не меняются.
 
 ## 1. Цель и границы
 
-Первый срез архитектуры mode-widget: read-only виджет `OrgView`, который
-рендерит Org-разметку из dataModel с родной подсветкой `org-mode`,
-поддержкой `org-modern` (если установлен) и сворачиванием заголовков по
-`TAB`, оставаясь внутри поверхности A2UI.
+Дать A2UI-поверхности read-only виджет `OrgView`, который рендерит
+Org-разметку из dataModel с родной подсветкой `org-mode`, опциональным
+`org-modern` и сворачиванием заголовков по `TAB`. Вся работа с режимами
+(скрытые буферы, font-lock, кэш, свойства, фолдинг, навигация) уже
+реализована отдельным пакетом `vui-modes.el`; `a2ui.el` предоставляет
+только адаптер: разрешает свойство `text` из dataModel и регистрирует
+компонент в каталоге расширений со схемой.
 
 Входит:
 
-- общий внутренний движок «текст → скрытый буфер с режимом → font-lock →
-  перенос свойств → кэш» (`a2ui--mode-highlight`);
-- компонент `OrgView` в каталоге расширений `a2ui-catalog-extensions` со
-  схемой для `inlineCatalogs`;
-- локальное состояние сворачивания (не уходит агенту), клавиатурные
-  команды фолдинга и навигации по заголовкам;
-- опциональная поддержка `org-modern` без жёсткой зависимости.
+- зависимость от `vui-modes.el` 0.1.0 в `Package-Requires` и её загрузка в
+  тестовом раннере и compile gate (`VUI_MODES_DIR`, по умолчанию
+  `../vui-modes.el`);
+- компонент `OrgView` в `a2ui-catalog-extensions` со схемой для
+  `inlineCatalogs`;
+- интеграционные ERT-тесты: подсветка, binding, валидация, свойства,
+  фолдинг, навигация, keymap, пустой текст, работа без `org-modern`,
+  каталог и capabilities;
+- предварительная правка `vui-modes--goto-property` и
+  `vui-modes--property-at-point` в `../vui-modes.el`, чтобы навигация и
+  фолдинг работали внутри отступов (см. раздел 2.6).
 
-Не входит (следующие срезы):
+Не входит:
 
-- запись в dataModel из виджета (`a2ui-write-value`) и редактирование
-  текста;
-- отправка `userAction`/`action` из виджета: свойства-аннотации путей
-  элементов закладываются, диспетчеризация событий — нет;
-- публичный API `a2ui-register-mode-widget` для сторонних виджетов:
-  контракт выводится после второго-третьего виджета;
+- собственный движок подсветки, кэш, пул буферов, defcustom и keymap в
+  `a2ui.el`: всё это живёт в `vui-modes.el` и не дублируется;
+- запись в dataModel из виджета (`a2ui-write-value`), редактирование
+  текста, отправка `userAction`/`action`/`functionCall`;
+- файлы и пути: виджет получает только текст из dataModel;
+- публичный `a2ui-register-mode-widget` и API для сторонних виджетов;
 - escape hatch «открыть в отдельном буфере с живым режимом»;
-- другие режимы (diff, vtable, compilation) и полноценная интерактивность
-  Org (agenda, переход по ссылкам, переключение TODO).
-
-Sandbox-правило: виджет работает только с текстом из dataModel; файловые
-пути и файловые операции не поддерживаются.
+- другие режимы (diff, vtable, compilation) и интеграция `CodeBlock` с
+  `vui-modes` (отдельная задача);
+- разбор Org через `org-element` и полноценная интерактивность Org.
 
 ## 2. Принятые решения
 
-1. **Отдельный компонент каталога расширений.** `OrgView` регистрируется
-   в `a2ui-catalog-extensions` и не является частью стандартного каталога;
-   ядро про Org ничего не знает.
-2. **`org-mode` только как подсветка.** Режим активируется во временном
-   буфере ради font-lock; при невозможности активации текст всё равно
-   рендерится, а фолдинг работает, потому что разбор заголовков от режима
-   не зависит.
-3. **`org-modern` опционален.** Никаких новых зависимостей в
-   `Package-Requires`; пакет подключается через `(require 'org-modern nil t)`
-   в момент подсветки, его отсутствие или ошибка включения не ломают рендер.
-   Настройка `defcustom a2ui-org-view-org-modern` (по умолчанию `t`)
-   позволяет отключить его явно. Всё, что умеет `org-modern` (звёзды,
-   чекбоксы, буллеты, теги, таймстампы, таблицы), приходит как текстовые
-   свойства `face`/`display` из font-lock, а не из оверлеев.
-4. **Кэш подсветки.** Ключ — `(mode flags text)`. Фолдинг и перерисовка
-   соседних элементов не запускают font-lock и инициализацию режима
-   заново.
-5. **Фолдинг — логика проекции, а не org-оверлеи.** Дерево заголовков
-   строится по тексту; множество свёрнутых заголовков живёт в локальном
-   `:state` VUI-компонента и переживает обновления поверхности, пока VUI
-   переиспользует инстанс по ключу.
-6. **Клавиатура без наследования keymap режима.** Keymap `org-mode` (и
-   других режимов) рассчитан на настоящий буфер с его buffer-local
-   состоянием; часть команд имеет побочные эффекты (`org-cycle` на
-   оверлеях, переходы по ссылкам и т.п.). Виджет даёт только собственные
-   команды; не определённые в его keymap клавиши (`q`, `C-c C-c`,
-   `C-c C-k`, `RET`, `S-TAB`, стрелки) продолжают работать из
-   `vui-mode`/`a2ui-mode`.
-7. **Каталог расширений становится анонсируемым.** Схема у `OrgView` —
-   первый `:schema` в `a2ui-catalog-extensions`, поэтому
-   `a2ui--inline-catalog-names` теперь включает этот каталог (в
-   `supportedCatalogIds` и `inlineCatalogs` попадает только OrgView;
-   Badge/Progress/CodeBlock без схем в анонс не попадают). Существующий
-   тест изоляции каталога обновляется под это поведение.
+1. **`vui-modes.el` — внешняя зависимость, как `vui.el`.** Версия
+   `0.1.0` добавляется в `Package-Requires` в `a2ui.el`, `a2ui-pkg.el` и
+   заголовки всех шести модулей; `a2ui-widgets.el` делает
+   `(require 'vui-modes)`. Исходники `vui-modes.el` в репозиторий не
+   копируются. Для разработки и тестов используется соседний checkout:
+   `VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"`.
+2. **Тонкий адаптер.** Регистрация `OrgView`:
 
-## 3. Данные и контракт компонента
+   ```elisp
+   (a2ui-register-component
+    "OrgView"
+    (lambda (node context surface)
+      (vui-modes-org-view (a2ui-node-string node "text" context surface)
+                          :key (a2ui--widget-key 'org-view)))
+    :catalog a2ui-catalog-extensions
+    :schema (a2ui-json-parse
+             "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"text\"]}"))
+   ```
 
-Регистрация:
+   `:key` обязателен: команды `vui-modes` находят инстанс по `:key`
+   через `vui-key-at`/`vui-get-instance-by-key`. `:keymap` не
+   передаётся: используется встроенный `vui-modes-org-view-map`
+   (`TAB`/`<tab>` — фолдинг, `n`/`p` — заголовки).
+3. **Свойство `text`.** Строка-литерал или binding-объект
+   (`{"path": "/..."}`) в dataModel; разрешается существующим
+   `a2ui-node-string`. `null`/пустая строка/пробелы → `vui-modes-org-view`
+   возвращает `nil`, виджет ничего не рисует. Других свойств (файлов,
+   путей) нет.
+4. **Поведение и свойства — из `vui-modes`.** Разметка и текст приходят с
+   текстовыми свойствами `vui-modes-org-path` и `vui-modes-org-heading`;
+   локальное состояние `:collapsed` живёт в компоненте
+   `vui-modes--org-view` и переживает перерисовки поверхности; фолдинг не
+   меняет dataModel и не отправляет действий; клавиши, не определённые в
+   keymap виджета (`q`, `g`, стрелки, `RET`, `C-c ...`), продолжают
+   работать из `a2ui-mode`/`vui-mode`. Настройка `org-modern` —
+   `vui-modes-org-modern`, отдельного `a2ui`-defcustom нет.
+5. **Каталог расширений становится inline-каталогом.** У `OrgView` есть
+   `:schema`, поэтому `a2ui-catalog-extensions` попадает в
+   `supportedCatalogIds` и `inlineCatalogs`; в его определении только
+   `OrgView` (у `Badge`, `Progress`, `CodeBlock` схем нет). Существующий
+   тест изоляции каталога и тест inline-каталога обновляются.
+6. **Правка в `vui-modes.el` (предусловие).** В `a2ui.el` дочерние
+   компоненты `Column` рендерятся с отступом (`vui-vstack :indent 2`), а
+   `vui-modes--goto-property` и `vui-modes--property-at-point` читают
+   свойство и ключ с `line-beginning-position`, то есть с пробелов
+   отступа, где нет `vui-modes-org-heading` (и ключ может относиться к
+   другому уровню). Из-за этого `n`/`p` внутри `Column` не двигают point,
+   а `TAB` на отступе не сворачивает заголовок. В `../vui-modes.el`
+   добавляется `vui-modes--line-content-position` (первая непробельная
+   позиция строки), и обе функции используют её для чтения свойств и
+   ключа. Правка делается и коммитится в репозитории `vui-modes.el` со
+   своими тестами; интеграционный тест `a2ui` проверяет навигацию и фолдинг
+   в `Column`.
 
-```elisp
-(a2ui-register-component
- "OrgView"
- render-fn
- :catalog a2ui-catalog-extensions
- :schema (a2ui-json-parse
-          "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"text\"]}"))
-```
+## 3. Поток данных и взаимодействие
 
-Свойства компонента:
+1. `updateDataModel`/`updateComponents` меняют ревизию поверхности.
+2. `a2ui-node` вызывает renderer `OrgView`, тот разрешает `text` и
+   возвращает компонент `vui-modes--org-view` с ключом
+   `(a2ui--widget-key 'org-view)`.
+3. `vui-modes-org-view` берёт propertized-строку из кэша
+   `vui-mode-propertize` (режим `org-mode`, `setup-fn` с опциональным
+   `org-modern-mode`), режет на строки и оборачивает `vui-text` /
+   `vui-newline` в `vui-vstack` с `:keymap`.
+4. Команды keymap находят инстанс по `:key`, читают свойства строки в
+   `point` (через первую непробельную позицию) и меняют локальное
+   состояние `:collapsed`; VUI перерисовывает виджет.
+5. Исходящих сообщений нет; dataModel не изменяется.
 
-- `text` (обязательный) — Org-разметка: строка-литерал или binding-объект
-  (`{"path": "/..."}`) в dataModel. Разрешается существующим
-  `a2ui-node-string`; `null`/отсутствие → `""`. Binding-путь позволяет
-  агенту обновлять разметку через модель данных.
-- Никаких `path`/`file`/`src`-свойств: только данные.
+## 4. Изменения в существующем коде
 
-Схема совместима с существующей валидацией (`a2ui--schema-compact`):
-`required` проверяется во всех версиях, типы литералов — в v0.9+, binding
-считается dynamic и пропускает проверку типа. В первом срезе действий
-агенту нет, поэтому `surface`/`connection`/`context` не передаются; renderer
-возвращает:
+- `a2ui-widgets.el`: `(require 'vui-modes)` и раздел `;;;; OrgView` с
+  регистрацией компонента `OrgView` (без собственных функций проекции,
+  кэша, keymap и defcustom).
+- `a2ui.el`, `a2ui-pkg.el`, `a2ui-core.el`, `a2ui-render.el`,
+  `a2ui-widgets.el`, `a2ui-transport-a2a.el`, `a2ui-transport-mcp.el`:
+  `(vui-modes "0.1.0")` в `Package-Requires` (и в `define-package`).
+- `test/run-tests.sh`: `VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"`,
+  проверка наличия `vui-modes.el` и `-L "$VUI_MODES_DIR"` в обеих ветках.
+- `test/a2ui-test.el`: новый раздел `;;; Mode widgets`, правка
+  `a2ui-client-capabilities-inline-catalog` (поиск каталога по
+  `catalogId`, а не `(aref inline 0)` — порядок каталогов теперь
+  алфавитный) и `a2ui-widget-extensions-catalog-isolation`.
+- `README.org`, `AGENTS.md`, `docs/testing.md`: зависимость
+  `vui-modes.el` 0.1.0, `VUI_MODES_DIR` в командах, число тестов,
+  упоминание `OrgView` в расширениях и ограничение зависимостей.
+- `../vui-modes.el/vui-modes.el` и `../vui-modes.el/test/vui-modes-test.el`:
+  правка из раздела 2.6 и два теста на отступы.
 
-```elisp
-(vui-component 'a2ui-org-view
-  :key (a2ui--widget-key 'org-view)
-  :text text)
-```
+## 5. Тесты и приёмка
 
-Ключ включает `a2ui--render-full-key` (surface id, generation, instance),
-поэтому инстансы разных `OrgView` и разных поверхностей не смешиваются, а
-`generation` меняется только при пересоздании поверхности.
+### 5.1. Соседний `vui-modes.el`
 
-## 4. Движок подсветки `a2ui--mode-highlight`
+- `vui-modes-org-view-navigation-in-indented-container`: во `vui-vstack
+  :indent 2` из двух `vui-modes-org-view` команды `n`/`p` переходят по
+  заголовкам первого виджета и не выходят во второй.
+- `vui-modes-org-view-toggle-from-indentation`: `TAB` при point на
+  пробелах отступа перед заголовком сворачивает его.
+- Его собственные гейты: `./test/run-tests.sh` (44 + 2 = 46 тестов) и
+  compile gate без предупреждений с удалением `.elc`.
 
-Внутренняя функция, заготовка будущего публичного API:
+### 5.2. `a2ui.el`
 
-```
-(a2ui--mode-highlight text mode &optional setup-fn flags)
-```
+Новые тесты (11, итог 307 + 11 = 318):
 
-Поведение:
+1. `a2ui-widget-vui-modes-dependency` — `vui-modes` загружается,
+   `vui-modes-org-view`, `vui-modes-org-view-map`, `vui-mode-propertize`
+   определены.
+2. `a2ui-widget-org-view-renders-highlighted-org` — заголовки и тело
+   рисуются, лица `org-level-1`/`org-level-2` сохранены.
+3. `a2ui-widget-org-view-renders-data-model-binding` — `text` как
+   `{"path": ...}`, обновление значения перерисовывает вывод.
+4. `a2ui-widget-org-view-validates-required-text` — без `text` даёт
+   `VALIDATION_ERROR` и маркер `invalid: root (OrgView)`.
+5. `a2ui-widget-org-view-annotates-headings-and-body` — преамбула без
+   пути, заголовки и тело несут `vui-modes-org-path`, заголовки —
+   `vui-modes-org-heading`.
+6. `a2ui-widget-org-view-folds-heading-with-tab` — `TAB` скрывает тело и
+   ставит `…`, преамбула и соседний заголовок видны; dataModel не
+   меняется, `a2ui-dispatch-action` не вызывается; повторный `TAB`
+   разворачивает.
+7. `a2ui-widget-org-view-folds-nested-heading` — вложенный заголовок
+   сворачивается независимо; сворачивание родителя скрывает вложенный.
+8. `a2ui-widget-org-view-navigation-stays-in-widget` — внутри `Column` из
+   двух `OrgView` `n`/`p` ходят по заголовкам первого и не переходят во
+   второй (проверяет правку из 2.6).
+9. `a2ui-widget-org-view-keymap-keeps-base-keys` — `TAB`/`<tab>`/`n`/`p`
+   принадлежат `vui-modes`, `q` → `vui-quit`, `g` →
+   `a2ui--refresh-or-insert`, `C-c` в keymap виджета не занят.
+10. `a2ui-widget-org-view-empty-text-renders-nothing` — пустой/пробельный
+    текст не даёт ни текста Org, ни ошибки рендера.
+11. `a2ui-widget-org-view-works-without-org-modern` — при
+    `vui-modes-org-modern nil` подсветка и фолдинг работают.
 
-1. Нормализация: `\r\n` → `\n`; хвостовые `\n` обрезаются (как в
-   `CodeBlock`). Пустой текст → `""` без активации режима.
-2. Временный буфер `with-temp-buffer`: `insert text`, тихая активация
-   `mode` существующим `a2ui--activate-mode` (`delay-mode-hooks`,
-   подавление сообщений и предупреждений treesit), затем необязательный
-   `setup-fn` (для Org — включение `org-modern-mode`), затем
-   `font-lock-ensure` под `condition-case`.
-3. Извлечение свойств:
-   - переносятся только `face`, `display`, `help-echo` (allowlist);
-   - участки с непустым `invisible` не переносятся — их символы удаляются
-     из результата (так воспроизводится скрытие `#+`-префиксов, звёзд и
-     т.п. из `org-modern`, хотя в буфере `a2ui-mode` нет спеки
-     видимости `org-modern`);
-   - прочие свойства (`keymap`, `button`, `line-prefix`, `wrap-prefix`,
-     `field`, ...) отбрасываются;
-   - результат — propertized-строка.
-4. Кэш: `a2ui--mode-highlight-cache` (хеш-таблица, `equal`), ключ
-   `(list mode flags text)`, где `flags` включает запрошен ли
-   `a2ui-org-view-org-modern` и доступен ли `org-modern` (`featurep`).
-   Значение — propertized-строка. Кэш ограничен по размеру (константа,
-   например 32 записи; при переполнении очищается); функция
-   `a2ui--clear-mode-highlight-cache` сбрасывает его. `:set` у
-   `a2ui-org-view-org-modern` вызывает очистку. Строка из кэша не
-   мутируется: все дополнительные свойства ставятся на копию.
+Обновляемые тесты:
 
-Важно для VUI: `vui-text` с `:face` затирает per-run лица из font-lock
-(`vui--render-vnode` делает `put-text-property start end 'face face`),
-поэтому propertized-строка передаётся в `vui-text` единственным аргументом
-`content`, без `:face`. Свойства `display`/`help-echo` в строке
-сохраняются.
+- `a2ui-widget-extensions-catalog-isolation`: `OrgView` входит в
+  `a2ui-catalog-extensions` и отсутствует в стандартном каталоге;
+  `a2ui-catalog-extensions` есть в `a2ui--inline-catalog-names`; в его
+  inline-определении есть `OrgView` и нет `Badge`, `Progress`,
+  `CodeBlock`.
+- `a2ui-client-capabilities-inline-catalog`: каталог `sigcat` ищется по
+  `catalogId`, а не по индексу 0.
 
-Ограничение ширины: VUI измеряет текст `string-width`, а не по
-`display`-заменам, поэтому таблицы с `org-modern`-псевдографикой внутри
-контейнеров, зависящих от ширины (VUI-таблицы/`box`), могут выравниваться
-иначе; в обычном `vui-vstack` отображается как есть.
+### 5.3. Гейты `a2ui.el`
 
-## 5. Компонент `a2ui-org-view`
+- `./test/run-tests.sh` — 0 unexpected; `./test/run-tests.sh | grep '^Ran'`
+  и `grep -c '^(ert-deftest' test/a2ui-test.el` дают 318.
+- Compile gate с `-L "$VUI_MODES_DIR"` и
+  `byte-compile-error-on-warn t` без предупреждений; удалить `.elc`.
+- `org-modern` не добавлен в зависимости; `Package-Requires` включает
+  `(vui-modes "0.1.0")`.
 
-### 5.1 Пропы и состояние
+## 6. Вне объёма
 
-```elisp
-(vui-defcomponent a2ui-org-view (text)
-  :state ((collapsed nil))
-  ...)
-```
-
-- `collapsed` — список путей свёрнутых заголовков (сравнение `equal`).
-  Состояние локальное: не пишется в dataModel и не отправляется агенту;
-  переживает перерисовки поверхности, пока VUI переиспользует инстанс по
-  ключу. При изменении `text` устаревшие пути просто перестают совпадать
-  и ни на что не влияют.
-- Преамбула (строки до первого заголовка) видна всегда.
-
-### 5.2 Разбор и проекция
-
-- Текст разбивается на строки.
-- Заголовок — строка вида `^\(\*+\)[ \t]` (синтаксис Org); уровень — длина
-  группы звёзд. Путь заголовка — список 0-based индексов среди соседей на
-  каждом уровне (аналог пути итератора в шаблонах A2UI); родитель —
-  ближайший предыдущий заголовок меньшего уровня.
-- Ограничение среза: строка внутри `#+begin_src`/`#+begin_example`,
-  начинающаяся с `* `, будет принята за заголовок; в следующем срезе
-  разбор можно перевести на `org-element`.
-- Видимость: если свёрнут хотя бы один заголовок-предок (или сам
-  заголовок), строки его поддерева не выводятся, строка заголовка
-  остаётся. Свёрнутый заголовок получает суффикс `" …"` с лицом
-  `a2ui-muted` (видимый индикатор, не зависящий от `org-modern`).
-- Свёрнутый заголовок не меняет подсветку: propertized-строка берётся из
-  кэша целиком, затем выбираются строки по видимости.
-- На каждую выводимую строку (на копию строки) ставятся текстовые
-  свойства:
-  - `a2ui-org-path` — путь заголовка, которому принадлежит строка (для
-    строки заголовка — её путь; для преамбулы — `nil`);
-  - `a2ui-org-heading` — уровень заголовка только на строках заголовков.
-  Свойства нужны для команд и станут контекстом будущих действий агента.
-- Результат — `vui-vstack` из `vui-text` по одной строке (пустая строка —
-  `vui-text ""`) с `:keymap a2ui-org-view-map`. Пустой текст → `nil`.
-  Layout-отступы дают объемлющие контейнеры, как для остальных компонентов;
-  ручной padding не добавляется.
-
-### 5.3 Клавиатура и команды
-
-`a2ui-org-view-map` — статическая `defvar`-карта со sparse keymap,
-привязанная символами-командами (не замыканиями):
-
-- `TAB` → `a2ui-org-view-toggle`;
-- `n` → `a2ui-org-view-next-heading`;
-- `p` → `a2ui-org-view-prev-heading`.
-
-Keymap ставится на `vui-vstack` (`:keymap`), поэтому действует на весь
-текст виджета, включая пробелы раскладки. Text-property keymap имеет
-приоритет над режимными картами, но только для определённых в нём клавиш:
-остальные падают дальше в `vui-mode-map`/`a2ui-mode-map`.
-
-Команды не зависят от динамических переменных рендера:
-
-- `a2ui-org-view-toggle` берёт путь из свойства `a2ui-org-path` в `point`
-  и инстанс через `(vui-get-instance-by-key (vui-key-at) nil 'a2ui-org-view)`
-  (документированный VUI-паттерн для команд: keyed-компонент помечает свой
-  текст ключом, `vui-key-at` возвращает ключ, `vui-set-state` с явным
-  INSTANCE меняет состояние именно этого инстанса). `:collapsed` меняется
-  функционально: добавить/убрать путь. Вне заголовка/преамбулы (путь `nil`)
-  команда ничего не делает. Правки dataModel и отправки действий нет.
-- `a2ui-org-view-next-heading` / `a2ui-org-view-prev-heading` ищут
-  следующую/предыдущую строку со свойством `a2ui-org-heading`, оставаясь в
-  пределах текущего инстанса (проверка ключа в найденной позиции через
-  `vui-key-at`), и переводят point на начало строки; если кандидата нет —
-  point не меняется.
-- `TAB` внутри текста `OrgView` намеренно переопределён на фолдинг (это
-  компромисс с VUI tab-навигацией); переход между виджетами остаётся на
-  стрелках, `C-n`/`C-p`, `S-TAB` и т.п.
-
-### 5.4 Опциональный `org-modern`
-
-- `defcustom a2ui-org-view-org-modern t` в группе `a2ui`.
-- При `t` движок пробует `(require 'org-modern nil t)`; если пакет есть, а
-  `org-mode` активен, во временном буфере вызывается `(org-modern-mode 1)`
-  после активации `org-mode` и до `font-lock-ensure`. Ошибки
-  загрузки/включения подавляются: подсветка `org-mode` остаётся.
-- Включение `org-modern` обновляет глобальные лица/битмапы, поэтому
-  происходит только на промахе кэша подсветки (не при фолдинге).
-- Переносятся его `face`/`display`/`help-echo`; `invisible` превращается в
-  удаление скрытых символов; `line-prefix`/`wrap-prefix` (fringe-битмапы
-  блоков) не переносятся.
-- Без пакета поведение совпадает с `a2ui-org-view-org-modern nil`.
-
-## 6. Изменения в существующем коде
-
-- `a2ui-widgets.el`:
-  - новый раздел «Mode widgets» в конце файла перед `(provide ...)`:
-    `defcustom a2ui-org-view-org-modern`, кэш и `a2ui--mode-highlight`,
-    `a2ui-org-view-map`, команды, `vui-defcomponent a2ui-org-view`,
-    регистрация `OrgView`;
-  - переиспользовать `a2ui--activate-mode`; при необходимости вынести
-    общую тихую активацию, не меняя поведение `CodeBlock`.
-- `test/a2ui-test.el`:
-  - обновить `a2ui-widget-extensions-catalog-isolation`: каталог
-    расширений теперь в `a2ui--inline-catalog-names`, OrgView в анонсе,
-    Badge/Progress/CodeBlock — нет;
-  - добавить тесты раздела 7.
-- `README.org`: в списке расширений (раздел Compatibility notes) упомянуть
-  `OrgView`.
-
-## 7. Тесты и приёмка
-
-ERT, офлайн, без зависимости от установленного `org-modern`; рендер через
-существующий `a2ui-test--render-surface`/`a2ui--render-synchronously` с
-`vui-flush-sync`.
-
-1. **Регистрация и каталог.** OrgView есть в
-   `a2ui-list-components a2ui-catalog-extensions`, отсутствует в
-   стандартном каталоге; имеет `:schema`; каталог и OrgView присутствуют в
-   `a2ui--inline-catalogs` / `a2ui--inline-catalog-names`; Badge и
-   остальные без схем в inline-анонс не попали.
-2. **Рендер и подсветка.** Org-текст (заголовки, `TODO`, `#+begin_src`)
-   отображается; на строке заголовка сохранено лицо из `org-mode`
-   (например, `org-level-1`), per-run лица не затёрты (проверка через
-   `get-text-property` на строке текста буфера).
-3. **Валидация и binding.** `OrgView` без `text` даёт ошибку валидации
-   существующим механизмом; с `text` как binding-путь рендерится после
-   значения в dataModel; обновление значения обновляет вывод.
-4. **Фолдинг.** `TAB` на заголовке скрывает его поддерево (включая
-   вложенные заголовки), повторный `TAB` возвращает; вложенный заголовок
-   сворачивается независимо; преамбула не скрывается; строка заголовка
-   остаётся с суффиксом `…`; состояние не меняет dataModel и не шлёт
-   действий (исходящих сообщений нет).
-5. **Навигация.** `n`/`p` переходят между заголовками и не выходят в
-   соседний OrgView.
-6. **Кэш.** Повторный рендер того же текста (в том числе после
-   переключения фолдинга) не вызывает `a2ui--activate-mode` повторно
-   (счётчик через `cl-letf`); изменённый текст пересчитывается;
-   `a2ui--clear-mode-highlight-cache` очищает кэш.
-7. **Свойства.** Участок с `invisible` удаляется из выводимого текста;
-   `keymap`/`line-prefix`/`wrap-prefix` из временного буфера не
-   переносятся; свойства `face`/`display`/`help-echo` переносятся.
-8. **Опциональность org-modern.** При `a2ui-org-view-org-modern nil` и
-   при отсутствии пакета рендер и фолдинг работают; тест на
-   `display`-украшения `org-modern` помечен `skip-unless` на наличие
-   пакета.
-9. **Изоляция клавиш.** Клавиши, не определённые в `a2ui-org-view-map`
-   (`q`, `C-c C-c`, `RET`), остаются за базовым режимом; `TAB` в тексте
-   OrgView выполняет фолдинг.
-
-Гейты:
-
-- `./test/run-tests.sh` (0 unexpected); число тестов совпадает с
-  `grep -c '^(ert-deftest' test/a2ui-test.el`;
-- compile gate с `byte-compile-error-on-warn t` без предупреждений;
-  удалить `.elc`;
-- `Package-Requires` без изменений; `org-modern` не обязателен,
-  `org-mode` берётся из комплекта Emacs 29.4+.
-
-## 8. Вне объёма
-
-- Двусторонняя привязка: запись в dataModel, редактирование текста,
-  переключение TODO/чекбоксов из виджета.
-- Отправка `userAction`/`action` и `functionCall` по клавишам виджета
-  (свойства `a2ui-org-path` уже несут путь для будущего `context`).
-- Публичный `a2ui-register-mode-widget` и API для сторонних виджетов.
-- Разбор Org через `org-element` (корректная обработка `*` внутри блоков).
-- Живой буфер с настоящим major-mode (escape hatch) и интеграция с
-  оверлеями Org (`org-cycle`, ссылки, agenda).
-- Другие режимы: diff, vtable, compilation, treesit.
-- Оформление `org-modern`, завязанное на `line-prefix`/`wrap-prefix` и
-  fringe-битмапы.
+- Собственный движок проекции режимов в `a2ui.el` и его кэш/пул.
+- Двусторонняя привязка, редактирование текста, `userAction`/`action` из
+  виджета.
+- Публичный API регистрации mode-виджетов для сторонних пакетов.
+- Интеграция `CodeBlock` и будущих `DiffView` с `vui-modes`
+  (отдельные задачи).
+- Исправление `vui-modes--diff-chunk-at` для отступов (не входит в
+  OrgView).
