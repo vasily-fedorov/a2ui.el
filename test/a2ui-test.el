@@ -1558,10 +1558,10 @@ binding is local to this call, so tests do not leak render state."
 
 (ert-deftest a2ui-widget-extensions-catalog-isolation ()
   ;; Extensions are a separate catalog: they must not appear in the
-  ;; standard catalog.  OrgView carries a schema, so the extension
-  ;; catalog is advertised as an inline catalog; the schema-less
-  ;; extensions are not included in its definition.
-  (dolist (name '("Badge" "Progress" "CodeBlock" "OrgView"))
+  ;; standard catalog.  OrgView and DiffView carry schemas, so the
+  ;; extension catalog is advertised as an inline catalog; the
+  ;; schema-less extensions are not included in its definition.
+  (dolist (name '("Badge" "Progress" "CodeBlock" "OrgView" "DiffView"))
     (should (member name (a2ui-list-components a2ui-catalog-extensions)))
     (should-not (member name (a2ui-list-components a2ui-catalog-standard))))
   (dolist (name '("Text" "Icon" "Image" "AudioPlayer" "Video"))
@@ -1574,6 +1574,7 @@ binding is local to this call, so tests do not leak render state."
                    (append (a2ui--inline-catalogs) nil)))
          (components (a2ui--jget catalog "components")))
     (should (a2ui--jget components "OrgView"))
+    (should (a2ui--jget components "DiffView"))
     (dolist (name '("Badge" "Progress" "CodeBlock"))
       (should-not (a2ui--jget components name)))))
 
@@ -1622,15 +1623,15 @@ binding is local to this call, so tests do not leak render state."
       (should (facep (get-text-property (match-beginning 0) 'face))))))
 
 (ert-deftest a2ui-widget-codeblock-syntax-faces ()
-  ;; Highlighting happens in a temporary buffer in the guessed major
-  ;; mode; the faces must survive the copy into the surface.
+  ;; Highlighting is delegated to vui-modes; faces come from font-lock
+  ;; in the resolved major mode.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"code\":\"(message \\\"hi\\\")\",\"language\":\"elisp\"}]"))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (goto-char (point-min))
       (search-forward "(message")
-      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-code))
+      (should-not (eq (get-text-property (1- (point)) 'face) 'a2ui-code))
       (goto-char (point-min))
       (search-forward "\"hi\"")
       (should (eq (get-text-property (1- (point)) 'face)
@@ -1642,15 +1643,10 @@ binding is local to this call, so tests do not leak render state."
          (buffer (nth 1 result)))
     (with-current-buffer buffer
       (should (string-match-p "plain text" (buffer-string)))
+      (should-not (string-match-p "⟪error" (buffer-string)))
       (goto-char (point-min))
       (search-forward "plain")
-      (should (eq (get-text-property (1- (point)) 'face) 'a2ui-code)))))
-
-(ert-deftest a2ui-widget-guess-mode-covers-languages ()
-  (dolist (language '("elisp" "python" "js" "json" "sh" "c" "html" "css"))
-    (should-not (eq (a2ui--guess-mode language) 'fundamental-mode)))
-  (should (eq (a2ui--guess-mode "cobol") 'fundamental-mode))
-  (should (eq (a2ui--guess-mode nil) 'fundamental-mode)))
+      (should-not (eq (get-text-property (1- (point)) 'face) 'a2ui-code)))))
 
 (ert-deftest a2ui-widget-null-properties-use-defaults ()
   ;; `a2ui--string' maps JSON null to "", so a null variant must not
@@ -1892,6 +1888,145 @@ binding is local to this call, so tests do not leak render state."
       (vui-flush-sync)
       (should-not (string-match-p "body one" (buffer-string)))
       (should (string-match-p "body two" (buffer-string))))))
+
+;;; DiffView
+
+(defconst a2ui-test--diff
+  "--- a/x
++++ b/x
+@@ -1,2 +1,2 @@
+-old
++new
+ context"
+  "Sample unified diff for DiffView tests.")
+
+(defun a2ui-test--diff-view-surface (diff)
+  "Render a surface with a single DiffView holding DIFF."
+  (a2ui-test--render-surface
+   (format "[{\"id\":\"root\",\"component\":\"DiffView\",\"diff\":%s}]"
+           (a2ui-json-serialize diff))))
+
+(ert-deftest a2ui-widget-diff-view-renders-highlighted-diff ()
+  (let* ((result (a2ui-test--diff-view-surface a2ui-test--diff))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "@@ -1,2 \\+1,2 @@" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "new")
+      (should (memq 'diff-added
+                    (ensure-list (get-text-property (match-beginning 0) 'face))))
+      (goto-char (point-min))
+      (search-forward "old")
+      (should (memq 'diff-removed
+                    (ensure-list (get-text-property (match-beginning 0) 'face))))
+      (goto-char (point-min))
+      (search-forward "@@ -1,2")
+      (should (get-text-property (match-beginning 0) 'vui-modes-diff-hunk))
+      (should (= (get-text-property (match-beginning 0) 'vui-modes-diff-chunk)
+                 0)))))
+
+(ert-deftest a2ui-widget-diff-view-navigation-stays-in-widget ()
+  (let* ((two-hunks "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -10 +10 @@\n-c\n+d")
+         (result (a2ui-test--render-surface
+                  (format "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"DiffView\",\"diff\":%s},{\"id\":\"b\",\"component\":\"DiffView\",\"diff\":%s}]"
+                          (a2ui-json-serialize two-hunks)
+                          (a2ui-json-serialize
+                           "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-e\n+f"))))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "@@ -1 +1 @@")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "@@ -10 \\+10 @@"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "@@ -10 \\+10 @@"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "p")))
+      (should (string-match-p
+               "@@ -1 \\+1 @@"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position)))))))
+
+(ert-deftest a2ui-widget-diff-view-apply-is-read-only ()
+  (let* ((result (a2ui-test--diff-view-surface a2ui-test--diff))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((before (a2ui--surface-data surface))
+            (dispatched nil))
+        (goto-char (point-min))
+        (search-forward "@@ -1,2")
+        (goto-char (match-beginning 0))
+        (cl-letf (((symbol-function 'a2ui-dispatch-action)
+                   (lambda (&rest _)
+                     (setq dispatched t)
+                     nil)))
+          (call-interactively (key-binding (kbd "a")))
+          (vui-flush-sync))
+        (should-not dispatched)
+        (should (equal (a2ui--surface-data surface) before))
+        (should (string-match-p "@@ -1,2" (buffer-string)))))))
+
+(ert-deftest a2ui-widget-diff-view-keymap-keeps-base-keys ()
+  (let* ((result (a2ui-test--diff-view-surface a2ui-test--diff))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "@@ -1,2")
+      (goto-char (match-beginning 0))
+      (should (eq (key-binding (kbd "n")) 'vui-modes-diff-next-hunk))
+      (should (eq (key-binding (kbd "p")) 'vui-modes-diff-prev-hunk))
+      (should (eq (key-binding (kbd "a")) 'vui-modes-diff-apply))
+      (should (eq (key-binding (kbd "q")) 'vui-quit))
+      (should (eq (key-binding (kbd "g")) 'a2ui--refresh-or-insert))
+      (should-not (lookup-key (get-char-property (point) 'keymap)
+                              (kbd "C-c"))))))
+
+(ert-deftest a2ui-widget-diff-view-validates-required-diff ()
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (a2ui-test--apply
+     conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"DiffView\"}]}}")
+    (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                   "VALIDATION_ERROR"))
+    (with-current-buffer buffer
+      (should (string-match-p "invalid: root (DiffView)" (buffer-string))))))
+
+(ert-deftest a2ui-widget-diff-view-renders-data-model-binding ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"DiffView\",\"diff\":{\"path\":\"/d\"}}]"
+                  "{\"d\":\"--- a/x\\n+++ b/x\\n@@ -1 +1 @@\\n-old\\n+new\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "\\+new" (buffer-string)))
+      (a2ui-write-value "/d"
+                        "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+updated"
+                        surface)
+      (vui-flush-sync)
+      (should (string-match-p "\\+updated" (buffer-string)))
+      (should-not (string-match-p "\\+new" (buffer-string))))))
+
+(ert-deftest a2ui-widget-diff-view-empty-renders-nothing ()
+  (let* ((result (a2ui-test--diff-view-surface "  \n  "))
+         (conn (nth 0 result))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (should (equal text "── [s] ──"))
+        (should-not (string-match-p "⟪error\\|invalid\\|unknown" text))))
+    (should-not (seq-some (lambda (entry)
+                            (eq (nth 1 entry) 'error))
+                          (a2ui--connection-log conn)))
+    (should-not (a2ui--connection-last-error conn))))
 
 ;;; Interactive widgets
 
@@ -2326,11 +2461,6 @@ binding is local to this call, so tests do not leak render state."
       (should-not (string-match-p "⟪error" (buffer-string))))
     (should (equal (a2ui-test--log-text "*Warnings*" "*Messages*") before))))
 
-(ert-deftest a2ui-widget-activate-mode-reports-failure ()
-  (with-temp-buffer
-    (should (a2ui--activate-mode 'emacs-lisp-mode))
-    (should-not (a2ui--activate-mode 'a2ui-test--no-such-mode))))
-
 (ert-deftest a2ui-widget-empty-properties-fall-back ()
   ;; `a2ui--string' turns JSON null into "", so `or' never reached the
   ;; placeholder: an Icon with a null name printed "icon: ", and an
@@ -2376,11 +2506,7 @@ binding is local to this call, so tests do not leak render state."
           (should (a2ui-test--key-for surface "i" nil)))))))
 
 (ert-deftest a2ui-widget-json-mode-exists ()
-  ;; `json-mode' is not part of Emacs 30, so a json block silently lost
-  ;; its highlighting.  The mapping must name a mode that exists.
-  (let ((mode (a2ui--guess-mode "json")))
-    (should (fboundp mode))
-    (should-not (eq mode 'fundamental-mode)))
+  ;; A json block must still get a mode that exists and highlights it.
   (let* ((result (a2ui-test--render-surface
                   "[{\"id\":\"root\",\"component\":\"CodeBlock\",\"language\":\"json\",\"code\":\"{\\\"a\\\": 1}\"}]"))
          (buffer (nth 1 result)))

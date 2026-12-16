@@ -12,11 +12,11 @@
 
 ;; The standard A2UI catalog and the `a2ui-extensions' catalog on top
 ;; of VUI.  Display components (Text, Icon, Image, AudioPlayer, Video)
-;; belong to the standard catalog; Badge, Progress, CodeBlock and
-;; OrgView are extensions registered under `a2ui-catalog-extensions'.
-;; Extensions carrying a `:schema' (currently OrgView) are advertised
-;; to the server through inline catalogs, while the schema-less ones
-;; (Badge, Progress, CodeBlock) are not.
+;; belong to the standard catalog; Badge, Progress, CodeBlock, OrgView
+;; and DiffView are extensions registered under
+;; `a2ui-catalog-extensions'.  Extensions carrying a `:schema' (OrgView
+;; and DiffView) are advertised to the server through inline catalogs,
+;; while the schema-less ones (Badge, Progress, CodeBlock) are not.
 
 ;;; Code:
 
@@ -215,92 +215,16 @@ of falling through to the next candidate or a placeholder."
       (vui-text (format " %d%%" percent) :face 'a2ui-muted))))
  :catalog a2ui-catalog-extensions)
 
-(defun a2ui--guess-mode (language)
-  "Return the major mode symbol for LANGUAGE, or `fundamental-mode'."
-  (pcase (downcase (or language ""))
-    ((or "elisp" "emacs-lisp" "lisp") 'emacs-lisp-mode)
-    ((or "python" "py") 'python-mode)
-    ((or "js" "javascript" "node") 'js-mode)
-    ((or "ts" "typescript") 'typescript-ts-mode)
-    ;; `json-mode' is not part of Emacs 30; `js-json-mode' is, and
-    ;; `json-ts-mode' only exists where tree-sitter does.
-    ((or "json")
-     (cond ((fboundp 'js-json-mode) 'js-json-mode)
-           ((fboundp 'json-ts-mode) 'json-ts-mode)
-           (t 'fundamental-mode)))
-    ((or "sh" "bash" "shell") 'sh-mode)
-    ((or "c") 'c-mode)
-    ((or "html") 'html-mode)
-    ((or "css") 'css-mode)
-    (_ 'fundamental-mode)))
-
-(defun a2ui--activate-mode (mode)
-  "Enable MODE in the current buffer and return non-nil on success.
-Activation is deliberately quiet: a tree-sitter mode warns once per
-attempt when Emacs cannot load a grammar, and modes such as
-`python-mode' message about guessed indentation, both of which would
-reach the user on every render.  A mode that cannot be activated
-leaves the buffer unhighlighted rather than breaking the render."
-  ;; `fboundp' signals a `wrong-type-argument' on a non-symbol, and a
-  ;; guessed mode is data from the server.
-  (and (symbolp mode)
-       (fboundp mode)
-       (condition-case nil
-           (let ((inhibit-message t)
-                 ;; `message' logs even when it does not echo, and the
-                 ;; log is what reaches `*Messages*' in batch mode.
-                 (message-log-max nil)
-                 ;; `display-warning' logs before it decides, so the
-                 ;; suppression list is what keeps `*Warnings*' empty.
-                 (warning-suppress-types '((treesit)))
-                 (warning-suppress-log-types '((treesit))))
-             (with-no-warnings (delay-mode-hooks (funcall mode)))
-             ;; Both lists are read by `display-warning' rather than
-             ;; here; naming them keeps the byte compiler quiet.
-             (ignore warning-suppress-types warning-suppress-log-types)
-             t)
-         (error nil))))
-
-(defun a2ui--highlight-code (code language)
-  "Return CODE highlighted in the major mode guessed from LANGUAGE.
-Font-lock runs in a temporary buffer, so the faces are carried back
-as text properties.  Runs without a font-lock face default to
-`a2ui-code'.  A mode that is not loaded or cannot be activated is
-skipped instead of signalled."
-  (let ((mode (a2ui--guess-mode language)))
-    (with-temp-buffer
-      (insert code)
-      (when (a2ui--activate-mode mode)
-        (setq-local font-lock-mode nil)
-        (condition-case nil
-            (font-lock-ensure)
-          (error nil)))
-      (let ((position (point-min)))
-        (while (< position (point-max))
-          (let ((next (next-single-property-change position 'face
-                                                   nil (point-max))))
-            (unless (get-text-property position 'face)
-              (put-text-property position next 'face 'a2ui-code))
-            (setq position next))))
-      (buffer-substring (point-min) (point-max)))))
-
 (a2ui-register-component
  "CodeBlock"
  (lambda (node context surface)
    (let* ((code (or (a2ui-node-string node "code" context surface)
                     (a2ui-node-string node "text" context surface)
                     ""))
-          (code (replace-regexp-in-string "\n+\\'" "" code))
-          (language (a2ui-node-string node "language" context surface))
-          (lines (split-string (a2ui--highlight-code code language) "\n"))
-          (pad (make-string a2ui-indent-step ?\s)))
-     (when (not (string-empty-p code))
-       (vui-vstack
-        (mapcar (lambda (line)
-                  (if (string-empty-p line)
-                      (vui-text pad)
-                    (vui-text (concat pad line))))
-                lines)))))
+          (language (a2ui-node-string node "language" context surface)))
+     (vui-modes-code-block code
+                           :language language
+                           :key (a2ui--widget-key 'code-block))))
  :catalog a2ui-catalog-extensions)
 
 ;;;; Interactive
@@ -747,6 +671,17 @@ CONTEXT and SURFACE resolve the bindings."
  :catalog a2ui-catalog-extensions
  :schema (a2ui-json-parse
           "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"text\"]}"))
+
+;;;; DiffView
+
+(a2ui-register-component
+ "DiffView"
+ (lambda (node context surface)
+   (vui-modes-diff-view (a2ui-node-string node "diff" context surface)
+                        :key (a2ui--widget-key 'diff-view)))
+ :catalog a2ui-catalog-extensions
+ :schema (a2ui-json-parse
+          "{\"type\":\"object\",\"properties\":{\"diff\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"diff\"]}"))
 
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here

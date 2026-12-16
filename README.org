@@ -257,11 +257,13 @@ envelope under =a2ui=), with an empty =messages= array.
 - Both =application/a2ui+json= and the deprecated
   =application/json+a2ui= MIME types are read;
   =a2ui-write-deprecated-mime= switches the outbound type.
-- =Badge=, =Progress=, =CodeBlock= and =OrgView= are extensions, not
-  part of the standard catalog.  =OrgView= renders Org markup read-only
-  through =vui-modes= (with =org-mode= highlighting, =org-modern= when
-  installed, and =TAB= heading folding); it reads only the data model,
-  never files.
+- =Badge=, =Progress=, =CodeBlock=, =OrgView= and =DiffView= are
+  extensions, not part of the standard catalog.  =CodeBlock=,
+  =OrgView= and =DiffView= render through =vui-modes=.  =OrgView=
+  renders Org markup read-only (with =org-mode= highlighting,
+  =org-modern= when installed, and =TAB= heading folding); =DiffView=
+  renders a unified diff read-only with =n=/=p= hunk navigation.  Both
+  read only the data model, never files.
 - Two wire protocols are spoken.  A2A wraps A2UI in JSON-RPC 2.0 and is
   negotiated from the agent card; AG-UI (use =a2ui-connect-agui=) posts a
   run and streams events, with the A2UI envelopes in the
