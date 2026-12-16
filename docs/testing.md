@@ -81,8 +81,8 @@ RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
 (`a2ui-validation-*`), OrgView (`a2ui-widget-org-view-*`,
 `a2ui-widget-vui-modes-dependency`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite reports 321 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 321.
+(`a2ui-.*-logs-.*-frame`). The suite reports 322 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 322.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate

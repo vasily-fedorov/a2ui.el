@@ -346,6 +346,22 @@ send it back in `messages'."
                                   :agui-answer nil)
                        :agui-answer-open nil)))))
 
+(defun a2ui--agui-abort-turn (connection)
+  "Drop the open AG-UI turn of CONNECTION: a failed run leaves no trace.
+The user message of the turn is removed from the history as well, so the
+next run sends the dialog as it was before the failed attempt."
+  (when (plist-get (a2ui--connection-options connection) :agui-answer-open)
+    (let* ((history (a2ui--agui-history connection))
+           (last (car (last history)))
+           (history (if (and last (equal (a2ui--jget last "role") "user"))
+                        (butlast history)
+                      history)))
+      (setf (a2ui--connection-options connection)
+            (plist-put (plist-put (plist-put (a2ui--connection-options connection)
+                                             :agui-history history)
+                                  :agui-answer nil)
+                       :agui-answer-open nil)))))
+
 (defun a2ui--agui-open-turn (connection request)
   "Record the new user message of REQUEST and open the answer of CONNECTION."
   (let* ((messages (a2ui--jget request "messages"))
@@ -783,6 +799,7 @@ The envelopes are those of CONNECTION."
       (a2ui-apply-result connection (list :status nil))
       nil)
      ((equal (a2ui--jget payload "type") "RUN_ERROR")
+      (a2ui--agui-abort-turn connection)
       (a2ui--report-error
        connection "RUN_ERROR"
        (or (a2ui--jget payload "message")

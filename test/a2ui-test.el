@@ -3857,6 +3857,22 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                            "Как меня зовут?"))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest a2ui-a2a-agui-run-error-drops-the-turn ()
+  ;; Сорвавшийся запуск не оставляет в истории ни своей реплики, ни ответа.
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (a2ui--render-synchronously t))
+    (unwind-protect
+        (progn
+          (a2ui--agui-open-turn conn (a2ui-a2a-agui-request conn "привет"))
+          (a2ui--agui-note-answer conn "половина" t)
+          (a2ui-a2a-event-envelopes
+           conn (list :data "{\"type\":\"RUN_ERROR\",\"message\":\"сломалось\"}"))
+          (should (null (a2ui--agui-history conn)))
+          (should-not (plist-get (a2ui--connection-options conn) :agui-answer-open)))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (ert-deftest a2ui-a2a-agui-surface-only-turn-records-surface-text ()
   ;; Ответ одной поверхностью: assistant-сообщением становится её текст.
   (let* ((pair (a2ui-test--prose-buffer))
