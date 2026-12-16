@@ -221,12 +221,39 @@ events, one of which is a CUSTOM event carrying the A2UI envelope."
   "Return a fresh AG-UI run id."
   (format "run-%s" (format-time-string "%s%N")))
 
+(defconst a2ui--agui-history-limit 40
+  "How many messages of an AG-UI dialog the client keeps and resends.")
+
+(defun a2ui--agui-history (connection)
+  "Return the AG-UI dialog history of CONNECTION, oldest message first."
+  (plist-get (a2ui--connection-options connection) :agui-history))
+
+(defun a2ui--agui-remember (connection message)
+  "Append MESSAGE to the AG-UI dialog history of CONNECTION.
+AG-UI carries the dialog in `messages': the client resends the whole
+thread on every run, so the client, not the server, keeps it.  The list
+is bounded so that a long dialog cannot grow the body without limit."
+  (let* ((history (append (a2ui--agui-history connection) (list message)))
+         (excess (- (length history) a2ui--agui-history-limit)))
+    (when (> excess 0)
+      (setq history (nthcdr excess history)))
+    (setf (a2ui--connection-options connection)
+          (plist-put (a2ui--connection-options connection)
+                     :agui-history history))))
+
+(defun a2ui--agui-user-message (content)
+  "Return a fresh AG-UI user message carrying CONTENT."
+  (list (cons "id" (format "m-%s" (format-time-string "%s%N")))
+        (cons "role" "user")
+        (cons "content" content)))
+
 (defun a2ui--agui-body (connection content)
-  "Return an AG-UI run body carrying CONTENT as the user message.
+  "Return an AG-UI run body carrying CONTENT as the new user message.
 The body is built for the protocol version and thread of CONNECTION.
 The renderer capabilities travel in `forwardedProps', where an AG-UI
 agent reads them; without them the run fails with RUN_ERROR.  Both
-capability keys are sent for the same reason as in A2A."
+capability keys are sent for the same reason as in A2A.  `messages'
+carries the whole dialog: the recorded history plus the new message."
   (let ((thread (or (a2ui--connection-context-id connection)
                     (format "a2ui-%s" (format-time-string "%s%N"))))
         (capabilities (a2ui-get-client-capabilities
@@ -234,12 +261,102 @@ capability keys are sent for the same reason as in A2A."
     (list (cons "threadId" thread)
           (cons "runId" (a2ui--agui-run-id))
           (cons "messages"
-                (vector (list (cons "id" (format "m-%s" (format-time-string "%s%N")))
-                              (cons "role" "user")
-                              (cons "content" content))))
+                (vconcat (a2ui--agui-history connection)
+                         (vector (a2ui--agui-user-message content))))
           (cons "forwardedProps"
                 (list (cons "a2uiRendererCapabilities" capabilities)
                       (cons "a2uiClientCapabilities" capabilities))))))
+
+(defun a2ui--agui-note-answer (connection text &optional separate)
+  "Add TEXT to the answer of the current AG-UI turn of CONNECTION.
+TEXT is a streamed delta of one message unless SEPARATE is non-nil, in
+which case it starts its own paragraph in the recorded answer."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let* ((options (a2ui--connection-options connection))
+           (old (or (plist-get options :agui-answer) "")))
+      (setf (a2ui--connection-options connection)
+            (plist-put options :agui-answer
+                       (cond
+                        ((string-empty-p old) text)
+                        (separate (concat old "\n" text))
+                        (t (concat old text))))))))
+
+(defun a2ui--agui-child-refs (node)
+  "Return the child component ids of NODE in render order."
+  (let* ((single (a2ui--node-prop node "child"))
+         (single-id (and (consp single) (eq (car single) :lit)
+                         (stringp (cadr single)) (cadr single)))
+         (children (a2ui--child-ids node "children")))
+    (append (when single-id (list single-id))
+            (seq-filter #'stringp children))))
+
+(defun a2ui--agui-surface-text (surface)
+  "Return the literal text of the Text components of SURFACE.
+A surface-only answer has no prose to resend, so its visible text is
+what the dialog keeps as the assistant message."
+  (let ((seen (make-hash-table :test #'equal))
+        (lines nil)
+        (budget 200))
+    (cl-labels
+        ((visit (id)
+                (when (and (stringp id) (> budget 0)
+                           (not (gethash id seen)))
+                  (let ((node (gethash id (a2ui--surface-components surface))))
+                    (when node
+                      (puthash id t seen)
+                      (setq budget (1- budget))
+                      (when (equal (a2ui--node-type node) "Text")
+                        (let ((text (a2ui-resolve-value
+                                     (a2ui--node-prop node "text") nil surface)))
+                          (when (and (stringp text)
+                                     (not (string-blank-p text)))
+                            (push text lines))))
+                      (dolist (child (a2ui--agui-child-refs node))
+                        (visit child)))))))
+      (visit (a2ui--surface-effective-root surface)))
+    (mapconcat #'identity (nreverse lines) "\n")))
+
+(defun a2ui--agui-finish-turn (connection)
+  "Close the open AG-UI turn of CONNECTION by recording its answer.
+The answer is the prose the agent streamed, or, when the agent replied
+with a surface only, the text that surface renders.  Whatever was
+rendered is the assistant message of the dialog, so the next run can
+send it back in `messages'."
+  (when (plist-get (a2ui--connection-options connection) :agui-answer-open)
+    (let* ((prose (plist-get (a2ui--connection-options connection)
+                             :agui-answer))
+           (text (string-trim
+                  (cond
+                   ((and (stringp prose) (not (string-blank-p prose))) prose)
+                   (t (mapconcat
+                       (lambda (id)
+                         (let* ((surface (a2ui--surface-get connection id))
+                                (part (and surface
+                                           (a2ui--agui-surface-text surface))))
+                           (or part "")))
+                       (a2ui--connection-surface-order connection)
+                       "\n\n"))))))
+      (unless (string-blank-p text)
+        (a2ui--agui-remember connection
+                             (list (cons "id" (format "a-%s" (format-time-string "%s%N")))
+                                   (cons "role" "assistant")
+                                   (cons "content" text))))
+      (setf (a2ui--connection-options connection)
+            (plist-put (plist-put (a2ui--connection-options connection)
+                                  :agui-answer nil)
+                       :agui-answer-open nil)))))
+
+(defun a2ui--agui-open-turn (connection request)
+  "Record the new user message of REQUEST and open the answer of CONNECTION."
+  (let* ((messages (a2ui--jget request "messages"))
+         (last (and (vectorp messages) (> (length messages) 0)
+                    (aref messages (1- (length messages))))))
+    (when last
+      (a2ui--agui-remember connection last)))
+  (setf (a2ui--connection-options connection)
+        (plist-put (plist-put (a2ui--connection-options connection)
+                              :agui-answer nil)
+                   :agui-answer-open t)))
 
 (defun a2ui-a2a-agui-request (connection text)
   "Return the AG-UI request body carrying TEXT over CONNECTION."
@@ -495,7 +612,8 @@ ever arrive for it."
                                      (if (stringp delta) delta ""))))))
      ((equal type "TEXT_MESSAGE_END")
       (when (and same (not (string-empty-p (cdr state))))
-        (a2ui--insert-agent-text connection (cdr state)))
+        (a2ui--insert-agent-text connection (cdr state))
+        (a2ui--agui-note-answer connection (cdr state) t))
       (setq state nil)
       (setq open nil))
      ((equal type "TEXT_MESSAGE_CHUNK")
@@ -506,6 +624,7 @@ ever arrive for it."
         (setq state (cons id (concat (if same (cdr state) "")
                                      (if (stringp delta) delta ""))))
         (unless (and open same)
+          (a2ui--agui-note-answer connection (if (stringp delta) delta ""))
           (a2ui--a2a-chunk-grow connection id (if (stringp delta) delta "")
                                 (cdr state) extends)))))
     (setf (a2ui--connection-options connection)
@@ -920,10 +1039,15 @@ options so `a2ui-disconnect' and the sentinel can reach it."
         ;; in batch, so such a prompt never reached the server.
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
-      (let ((body (a2ui-json-serialize
-                   (if (eq (a2ui-a2a-protocol connection) 'agui)
-                       (a2ui-a2a-agui-request connection text)
-                     (a2ui-a2a-request connection text)))))
+      (let* ((agui (eq (a2ui-a2a-protocol connection) 'agui))
+             (request (if agui
+                          (progn
+                            (a2ui--agui-finish-turn connection)
+                            (a2ui-a2a-agui-request connection text))
+                        (a2ui-a2a-request connection text)))
+             (body (a2ui-json-serialize request)))
+        (when agui
+          (a2ui--agui-open-turn connection request))
         (insert body)
         (a2ui--log-frame connection 'sent body)))
     ;; A new turn starts with a clean deduplication table.
@@ -954,13 +1078,18 @@ options so `a2ui-disconnect' and the sentinel can reach it."
         ;; in batch, so such a prompt never reached the server.
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file file
-      (let ((body (a2ui-json-serialize
-                   (if (eq (a2ui-a2a-protocol connection) 'agui)
-                       (a2ui-a2a-agui-request-for connection envelope)
-                     (if (or (a2ui--jhas envelope "callAgentFunction")
-                             (a2ui--jhas envelope "rendererFunctionResponse"))
-                         (a2ui-a2a-response-request connection envelope)
-                       (a2ui-a2a-envelope-request connection envelope))))))
+      (let* ((agui (eq (a2ui-a2a-protocol connection) 'agui))
+             (request (if agui
+                          (progn
+                            (a2ui--agui-finish-turn connection)
+                            (a2ui-a2a-agui-request-for connection envelope))
+                        (if (or (a2ui--jhas envelope "callAgentFunction")
+                                (a2ui--jhas envelope "rendererFunctionResponse"))
+                            (a2ui-a2a-response-request connection envelope)
+                          (a2ui-a2a-envelope-request connection envelope))))
+             (body (a2ui-json-serialize request)))
+        (when agui
+          (a2ui--agui-open-turn connection request))
         (insert body)
         (a2ui--log-frame connection 'sent body)))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))

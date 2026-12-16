@@ -3804,6 +3804,80 @@ The process buffers are named \" *a2ui-a2a-out*\" and
       (should (a2ui--jget props "a2uiRendererCapabilities"))
       (should (a2ui--jget props "a2uiClientCapabilities")))))
 
+(ert-deftest a2ui-a2a-agui-request-carries-the-dialog ()
+  ;; AG-UI carries the conversation in `messages': the history comes first.
+  (let* ((conn (a2ui-test--conn)))
+    (a2ui--agui-remember conn (list (cons "id" "u1") (cons "role" "user")
+                                    (cons "content" "меня зовут Василий")))
+    (a2ui--agui-remember conn (list (cons "id" "a1") (cons "role" "assistant")
+                                    (cons "content" "Запомнил.")))
+    (let* ((request (a2ui-a2a-agui-request conn "как меня зовут?"))
+           (messages (a2ui--jget request "messages")))
+      (should (= (length messages) 3))
+      (should (equal (a2ui--jget (aref messages 0) "role") "user"))
+      (should (equal (a2ui--jget (aref messages 1) "role") "assistant"))
+      (should (equal (a2ui--jget (aref messages 1) "content") "Запомнил."))
+      (should (equal (a2ui--jget (aref messages 2) "content")
+                     "как меня зовут?")))))
+
+(ert-deftest a2ui-a2a-agui-turn-records-user-and-assistant ()
+  ;; За ход клиент записывает свою реплику и ответ агента (текст или
+  ;; поверхность), и следующий запрос несёт их в messages.
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (bodies nil)
+         (a2ui--render-synchronously t))
+    (unwind-protect
+        (progn
+          (setf (a2ui--connection-options conn)
+                (plist-put (a2ui--connection-options conn) :protocol 'agui))
+          (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+                     (lambda (_connection file _handler)
+                       (with-temp-buffer
+                         (insert-file-contents file)
+                         (push (buffer-string) bodies))
+                       nil)))
+            (a2ui-a2a-send-text conn "Меня зовут Василий")
+            (a2ui--a2a-text-event
+             conn (a2ui-json-parse "{\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"t1\"}"))
+            (a2ui--a2a-text-event
+             conn (a2ui-json-parse "{\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"t1\",\"delta\":\"Запомнил.\"}"))
+            (a2ui--a2a-text-event
+             conn (a2ui-json-parse "{\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"t1\"}"))
+            (a2ui-a2a-send-text conn "Как меня зовут?"))
+          (let* ((second (a2ui-json-parse (car bodies)))
+                 (messages (a2ui--jget second "messages")))
+            (should (= (length messages) 3))
+            (should (equal (a2ui--jget (aref messages 0) "content")
+                           "Меня зовут Василий"))
+            (should (equal (a2ui--jget (aref messages 1) "role") "assistant"))
+            (should (equal (a2ui--jget (aref messages 1) "content") "Запомнил."))
+            (should (equal (a2ui--jget (aref messages 2) "content")
+                           "Как меня зовут?"))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest a2ui-a2a-agui-surface-only-turn-records-surface-text ()
+  ;; Ответ одной поверхностью: assistant-сообщением становится её текст.
+  (let* ((pair (a2ui-test--prose-buffer))
+         (conn (car pair))
+         (buffer (cdr pair))
+         (a2ui--render-synchronously t))
+    (unwind-protect
+        (progn
+          (setf (a2ui--connection-options conn)
+                (plist-put (a2ui--connection-options conn) :protocol 'agui))
+          (a2ui--agui-open-turn conn (a2ui-a2a-agui-request conn "покажи питомцев"))
+          (a2ui-handle-message
+           conn (a2ui-json-parse "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"catalogId\":\"c\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t\"]},{\"id\":\"t\",\"component\":\"Text\",\"text\":\"Питомцы со статусом available\"}]}}"))
+          (a2ui--agui-finish-turn conn)
+          (let* ((history (a2ui--agui-history conn))
+                 (last (car (last history))))
+            (should (equal (a2ui--jget last "role") "assistant"))
+            (should (string-match-p "Питомцы со статусом available"
+                                    (a2ui--jget last "content")))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (ert-deftest a2ui-a2a-agui-request-reuses-the-thread ()
   (let* ((conn (a2ui-test--conn)))
     (setf (a2ui--connection-context-id conn) "thread-1")
