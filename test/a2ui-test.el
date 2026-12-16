@@ -3850,8 +3850,16 @@ The process buffers are named \" *a2ui-a2a-out*\" and
                        "Bearer t0k"))))
     ;; Non-string secrets and signaling functions resolve to nil.
     (should-not (a2ui--auth-entry-secret (list :secret 42)))
+    (should-not (a2ui--auth-entry-secret (list :secret (lambda () 42))))
     (should-not (a2ui--auth-entry-secret
-                 (list :secret (lambda () (error "boom")))))))
+                 (list :secret (lambda () (error "boom")))))
+    ;; A malformed function secret must not block the global header fallback.
+    (let ((a2ui-authorization-header "Bearer global"))
+      (cl-letf (((symbol-function 'auth-source-search)
+                 (lambda (&rest _) (list (list :secret (lambda () 42))))))
+        (should (equal (a2ui--authorization conn) "Bearer global"))
+        (should (equal (cdr (assoc "Authorization" (a2ui-a2a-headers conn)))
+                       "Bearer global"))))))
 
 (ert-deftest a2ui-a2a-authorization-absent ()
   (let ((conn (a2ui-test--conn))

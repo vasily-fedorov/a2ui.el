@@ -124,7 +124,9 @@ Emacs 29 and 30."
                (condition-case nil
                    (plist-get entry :secret)
                  (error nil)))))
-    (cond ((functionp raw) (condition-case nil (funcall raw) (error nil)))
+    (cond ((functionp raw)
+           (let ((value (condition-case nil (funcall raw) (error nil))))
+             (and (stringp value) value)))
           ((stringp raw) raw)
           (t nil))))
 
