@@ -3840,13 +3840,18 @@ The process buffers are named \" *a2ui-a2a-out*\" and
       (should (equal (a2ui--authorization conn) "Bearer t0k")))
     ;; A real auth-source entry is a plist whose :secret is a closure;
     ;; the shorthand dotted pair is accepted too.
-    (dolist (stub (list (list (list :secret (lambda () "t0k")))
+    (dolist (stub (list (list (cons :secret "t0k"))
+                        (list (list :secret (lambda () "t0k")))
                         (list (cons :secret (lambda () "t0k")))))
       (cl-letf (((symbol-function 'auth-source-search)
                  (lambda (&rest _) stub)))
         (should (equal (a2ui--authorization conn) "Bearer t0k"))
         (should (equal (cdr (assoc "Authorization" (a2ui-a2a-headers conn)))
-                       "Bearer t0k"))))))
+                       "Bearer t0k"))))
+    ;; Non-string secrets and signaling functions resolve to nil.
+    (should-not (a2ui--auth-entry-secret (list :secret 42)))
+    (should-not (a2ui--auth-entry-secret
+                 (list :secret (lambda () (error "boom")))))))
 
 (ert-deftest a2ui-a2a-authorization-absent ()
   (let ((conn (a2ui-test--conn))

@@ -112,16 +112,20 @@ lookup must never break a send."
   "Return the resolved secret of auth-source ENTRY, or nil.
 ENTRY is normally the plist `auth-source-search' returns, where
 :secret holds either a string or a function; the shorthand pair
-\(:secret . VALUE) is accepted too, since it is a common stub."
-  (let ((secret (condition-case nil
-                    (auth-info-password entry)
-                  (error nil))))
-    (when (and (null secret) (eq (car-safe entry) :secret))
-      (let ((value (cdr entry)))
-        (when (or (stringp value) (functionp value))
-          (setq secret value))))
-    (cond ((functionp secret) (condition-case nil (funcall secret) (error nil)))
-          ((stringp secret) secret)
+\(:secret . VALUE) is accepted too, since it is a common stub.
+The extraction is independent of `auth-info-password' and of the
+`plist-get' representation of closures, which differ between
+Emacs 29 and 30."
+  (let ((raw (if (and (consp entry)
+                      (eq (car entry) :secret)
+                      (let ((value (cdr entry)))
+                        (or (stringp value) (functionp value))))
+                 (cdr entry)
+               (condition-case nil
+                   (plist-get entry :secret)
+                 (error nil)))))
+    (cond ((functionp raw) (condition-case nil (funcall raw) (error nil)))
+          ((stringp raw) raw)
           (t nil))))
 
 (defun a2ui--auth-source-secret (connection)
