@@ -4,7 +4,7 @@
 
 ;; Author: a2ui.el contributors
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.4") (vui "1.4.0"))
+;; Package-Requires: ((emacs "29.4") (vui "1.4.0") (vui-modes "0.1.0"))
 ;; Keywords: tools, hypermedia
 ;; SPDX-License-Identifier: Apache-2.0
 

@@ -1655,6 +1655,14 @@ binding is local to this call, so tests do not leak render state."
                        "\\] 50%")
                (buffer-string))))))
 
+;;; Mode widgets
+
+(ert-deftest a2ui-widget-vui-modes-dependency ()
+  (require 'vui-modes)
+  (should (fboundp 'vui-modes-org-view))
+  (should (boundp 'vui-modes-org-view-map))
+  (should (fboundp 'vui-mode-propertize)))
+
 ;;; Interactive widgets
 
 (defun a2ui-test--field-value-end (field)
