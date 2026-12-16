@@ -51,6 +51,11 @@
 (defconst a2ui--false :false
   "Lisp sentinel for JSON false.")
 
+(defun a2ui--native-json-p ()
+  "Return non-nil when native JSON parser and serializer are available."
+  (and (fboundp 'json-parse-string)
+       (fboundp 'json-serialize)))
+
 (defun a2ui-json-embed (object)
   "Return OBJECT as a multibyte JSON string, safe to embed in JSON.
 `a2ui-json-serialize' hands back a unibyte UTF-8 string, which
@@ -88,18 +93,31 @@ nested documents work at all."
   "Parse STRING as JSON.
 Return objects as string-keyed alists, arrays as vectors, null as
 `:null' and false as `:false'."
-  (a2ui--keys->strings
-   (json-parse-string string
-                      :object-type 'alist
-                      :array-type 'array
-                      :null-object a2ui--null
-                      :false-object a2ui--false)))
+  (if (a2ui--native-json-p)
+      (a2ui--keys->strings
+       (json-parse-string string
+                          :object-type 'alist
+                          :array-type 'array
+                          :null-object a2ui--null
+                          :false-object a2ui--false))
+    (let ((json-object-type 'alist)
+          (json-array-type 'vector)
+          (json-key-type 'string)
+          (json-null a2ui--null)
+          (json-false a2ui--false))
+      (json-read-from-string string))))
 
 (defun a2ui-json-serialize (object)
   "Serialize OBJECT to a compact JSON string."
-  (json-serialize (a2ui--strings->symbols object)
-                  :null-object a2ui--null
-                  :false-object a2ui--false))
+  (if (a2ui--native-json-p)
+      (json-serialize (a2ui--strings->symbols object)
+                      :null-object a2ui--null
+                      :false-object a2ui--false)
+    (let ((json-null a2ui--null)
+          (json-false a2ui--false)
+          (json-encoding-pretty-print nil)
+          (json-encoding-separator ","))
+      (json-encode object))))
 
 (defun a2ui--jget (object key &optional default)
   "Return the value of KEY in OBJECT, an alist, or DEFAULT."
