@@ -6,8 +6,9 @@ Three layers, each answering a different question. Unit tests answer
 answer "does a real server render through this client", which is the
 only one that has ever caught the integration defects in this package.
 
-Everything below runs on GNU Emacs 29.4 or newer with `vui.el` 1.4.0, the
-system `curl` binary, and no other third-party Emacs packages.
+Everything below runs on GNU Emacs 29.4 or newer with `vui.el` 1.4.0,
+`vui-modes.el` 0.1.0, the system `curl` binary, and no other third-party
+Emacs packages.
 
 ## Unit tests
 
@@ -23,11 +24,12 @@ connection. The one deliberate exception is documented under
 it exercises a failed transfer without needing a service.
 
 The runner loads `vui.el` from `$VUI_DIR`, defaulting to `/tmp/vui-el`,
-and exits 1 with an error if `vui.el` is missing. Point it at your
-checkout when it lives elsewhere:
+and `vui-modes.el` from `$VUI_MODES_DIR`, defaulting to
+`../vui-modes.el`, and exits 1 with an error if either is missing. Point
+them at your checkouts when they live elsewhere:
 
 ```sh
-VUI_DIR=/path/to/vui-el ./test/run-tests.sh
+VUI_DIR=/path/to/vui-el VUI_MODES_DIR=/path/to/vui-modes.el ./test/run-tests.sh
 ```
 
 **Do not pass `t` as the selector.** `ert-run-tests-batch-and-exit`
@@ -77,16 +79,18 @@ function RPC (`a2ui-call-renderer-function-*`,
 `a2ui-a2a-agui-*`, `a2ui-agui-*`, `a2ui-mcp-call-agent-function-*`),
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
-(`a2ui-validation-*`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite reports 307 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 307.
+(`a2ui-validation-*`), OrgView (`a2ui-widget-org-view-*`,
+`a2ui-widget-vui-modes-dependency`), and frame logging
+(`a2ui-.*-logs-.*-frame`). The suite reports 318 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 318.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate
 
 ```sh
 VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
-emacs --batch -Q -L . -L "$VUI_DIR" \
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
   --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
      a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
@@ -94,7 +98,8 @@ rm -f *.elc test/*.elc
 ```
 
 The gate also needs `vui.el` on the load path through `VUI_DIR` (default
-`/tmp/vui-el`). Exit status 0 with no output is the pass condition: the
+`/tmp/vui-el`) and `vui-modes.el` through `VUI_MODES_DIR` (default
+`../vui-modes.el`). Exit status 0 with no output is the pass condition: the
 target is zero warnings, not zero errors. Delete the `.elc` files
 afterwards so the test runner always loads source.
 

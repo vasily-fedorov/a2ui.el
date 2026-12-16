@@ -27,6 +27,7 @@ entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
 - GNU Emacs 29.4 or newer.  Native JSON is used when available; builds
   without it fall back to =json.el=.
 - =vui.el= 1.4.0 (declared in =Package-Requires=).
+- =vui-modes.el= 0.1.0 (declared in =Package-Requires=).
 - The system =curl= binary.
 
 * File layout
@@ -256,8 +257,11 @@ envelope under =a2ui=), with an empty =messages= array.
 - Both =application/a2ui+json= and the deprecated
   =application/json+a2ui= MIME types are read;
   =a2ui-write-deprecated-mime= switches the outbound type.
-- =Badge=, =Progress= and =CodeBlock= are extensions, not part of the
-  standard catalog.
+- =Badge=, =Progress=, =CodeBlock= and =OrgView= are extensions, not
+  part of the standard catalog.  =OrgView= renders Org markup read-only
+  through =vui-modes= (with =org-mode= highlighting, =org-modern= when
+  installed, and =TAB= heading folding); it reads only the data model,
+  never files.
 - Two wire protocols are spoken.  A2A wraps A2UI in JSON-RPC 2.0 and is
   negotiated from the agent card; AG-UI (use =a2ui-connect-agui=) posts a
   run and streams events, with the A2UI envelopes in the
@@ -313,7 +317,8 @@ envelope under =a2ui=), with an empty =messages= array.
   ./test/run-tests.sh "a2ui-ptr" # one group
 #+end_src
 
-The runner loads =vui.el= from =VUI_DIR= (default =/tmp/vui-el=).  See
+The runner loads =vui.el= from =VUI_DIR= (default =/tmp/vui-el=) and
+=vui-modes.el= from =VUI_MODES_DIR= (default =../vui-modes.el=).  See
 =docs/testing.md= for the compilation gate, the live stands and what the
 suite deliberately does not cover, and =docs/e2e-report.md= for the
 measured end-to-end results.

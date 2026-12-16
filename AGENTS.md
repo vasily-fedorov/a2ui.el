@@ -19,6 +19,10 @@ only external process is `curl`.
 - `vui.el` **1.4.0** is a `Package-Requires` dependency. Batch tests and the
   compile gate load it from a checkout at `$VUI_DIR` (default
   `/tmp/vui-el`); set `VUI_DIR` to your own checkout if it lives elsewhere.
+- `vui-modes.el` **0.1.0** is a `Package-Requires` dependency. Batch tests
+  and the compile gate load it from a checkout at `$VUI_MODES_DIR` (default
+  `../vui-modes.el`); set `VUI_MODES_DIR` to your own checkout if it lives
+  elsewhere.
 - `curl` must be on `PATH`; the transports spawn it.
 - `origin` is `https://github.com/vasily-fedorov/a2ui.el` and the
   public branch is `main`. Committing locally is fine; pushing publishes
@@ -29,7 +33,7 @@ only external process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (307 tests, offline, no process or socket except the one
+# Unit tests (318 tests, offline, no process or socket except the one
 # documented closed-port failure test).  The runner defaults VUI_DIR
 # to /tmp/vui-el.
 ./test/run-tests.sh
@@ -39,7 +43,8 @@ All commands run from the repository root.
 
 # Compilation gate: zero warnings, not merely zero errors.
 VUI_DIR="${VUI_DIR:-/tmp/vui-el}"
-emacs --batch -Q -L . -L "$VUI_DIR" \
+VUI_MODES_DIR="${VUI_MODES_DIR:-../vui-modes.el}"
+emacs --batch -Q -L . -L "$VUI_DIR" -L "$VUI_MODES_DIR" \
   --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile a2ui.el a2ui-core.el a2ui-render.el \
      a2ui-widgets.el a2ui-transport-a2a.el a2ui-transport-mcp.el
@@ -126,7 +131,7 @@ uv run --with 'mcp<2' python -m server --transport stdio
   (`feat(area): …`, `fix(area): …`, `docs: …`, `test(e2e): …`).
 - Do not reformat or restructure unrelated code while fixing a defect, and
   do not add a new dependency: the package targets Emacs built-ins,
-  `vui.el` 1.4.0, and `curl`.
+  `vui.el` 1.4.0, `vui-modes.el` 0.1.0, and `curl`.
 
 ## Where to look
 

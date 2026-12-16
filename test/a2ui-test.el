@@ -663,7 +663,10 @@
         (let* ((caps (a2ui-get-client-capabilities "v1.0"))
                (v10 (a2ui--jget caps "1.0"))
                (inline (a2ui--jget v10 "inlineCatalogs"))
-               (catalog (aref inline 0))
+               (catalog (seq-find
+                         (lambda (entry)
+                           (equal (a2ui--jget entry "catalogId") "sigcat"))
+                         (append inline nil)))
                (ids (append (a2ui--jget v10 "supportedCatalogIds") nil)))
           (should (member "sigcat" ids))
           (should (equal (a2ui--jget catalog "catalogId") "sigcat"))
@@ -1555,13 +1558,24 @@ binding is local to this call, so tests do not leak render state."
 
 (ert-deftest a2ui-widget-extensions-catalog-isolation ()
   ;; Extensions are a separate catalog: they must not appear in the
-  ;; standard catalog, and having no schema they are never advertised.
-  (dolist (name '("Badge" "Progress" "CodeBlock"))
+  ;; standard catalog.  OrgView carries a schema, so the extension
+  ;; catalog is advertised as an inline catalog; the schema-less
+  ;; extensions are not included in its definition.
+  (dolist (name '("Badge" "Progress" "CodeBlock" "OrgView"))
     (should (member name (a2ui-list-components a2ui-catalog-extensions)))
     (should-not (member name (a2ui-list-components a2ui-catalog-standard))))
   (dolist (name '("Text" "Icon" "Image" "AudioPlayer" "Video"))
     (should (member name (a2ui-list-components))))
-  (should-not (member a2ui-catalog-extensions (a2ui--inline-catalog-names))))
+  (should (member a2ui-catalog-extensions (a2ui--inline-catalog-names)))
+  (let* ((catalog (seq-find
+                   (lambda (entry)
+                     (equal (a2ui--jget entry "catalogId")
+                            a2ui-catalog-extensions))
+                   (append (a2ui--inline-catalogs) nil)))
+         (components (a2ui--jget catalog "components")))
+    (should (a2ui--jget components "OrgView"))
+    (dolist (name '("Badge" "Progress" "CodeBlock"))
+      (should-not (a2ui--jget components name)))))
 
 (ert-deftest a2ui-widget-progress-edge-values ()
   ;; A zero maximum must not divide by zero, and out-of-range values
@@ -1662,6 +1676,215 @@ binding is local to this call, so tests do not leak render state."
   (should (fboundp 'vui-modes-org-view))
   (should (boundp 'vui-modes-org-view-map))
   (should (fboundp 'vui-mode-propertize)))
+
+(defun a2ui-test--org-view-surface (text)
+  "Render a surface with a single OrgView holding TEXT."
+  (a2ui-test--render-surface
+   (format "[{\"id\":\"root\",\"component\":\"OrgView\",\"text\":%s}]"
+           (a2ui-json-serialize text))))
+
+(ert-deftest a2ui-widget-org-view-renders-highlighted-org ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "* Heading\nbody\n** Sub\nsub body"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "\\* Heading" (buffer-string)))
+      (should (string-match-p "body" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "* Heading")
+      (should (memq 'org-level-1
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face))))
+      (goto-char (point-min))
+      (search-forward "** Sub")
+      (should (memq 'org-level-2
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face)))))))
+
+(ert-deftest a2ui-widget-org-view-renders-data-model-binding ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"OrgView\",\"text\":{\"path\":\"/doc\"}}]"
+                  "{\"doc\":\"* Bound Heading\\nbound body\"}"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "Bound Heading" (buffer-string)))
+      (a2ui-write-value "/doc" "* Updated Heading\nupdated body" surface)
+      (vui-flush-sync)
+      (should (string-match-p "Updated Heading" (buffer-string)))
+      (should-not (string-match-p "Bound Heading" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-validates-required-text ()
+  (let* ((conn (a2ui-test--conn))
+         (buffer (a2ui--buffer-create conn)))
+    (a2ui-test--apply
+     conn "{\"createSurface\":{\"surfaceId\":\"s\",\"catalogId\":\"c\",\"root\":\"root\"}}")
+    (a2ui-test--apply
+     conn "{\"updateComponents\":{\"surfaceId\":\"s\",\"components\":[{\"id\":\"root\",\"component\":\"OrgView\"}]}}")
+    (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                   "VALIDATION_ERROR"))
+    (with-current-buffer buffer
+      (should (string-match-p "invalid: root (OrgView)" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-annotates-headings-and-body ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "pre\n* One\nbody one\n** Sub\nsub body"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "pre")
+      (should-not (get-text-property (match-beginning 0)
+                                     'vui-modes-org-path))
+      (goto-char (point-min))
+      (search-forward "* One")
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
+                     '(0)))
+      (should (= (get-text-property (match-beginning 0)
+                                    'vui-modes-org-heading)
+                 1))
+      (goto-char (point-min))
+      (search-forward "body one")
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
+                     '(0)))
+      (should-not (get-text-property (match-beginning 0)
+                                     'vui-modes-org-heading))
+      (goto-char (point-min))
+      (search-forward "** Sub")
+      (should (equal (get-text-property (match-beginning 0)
+                                        'vui-modes-org-path)
+                     '(0 0)))
+      (should (= (get-text-property (match-beginning 0)
+                                    'vui-modes-org-heading)
+                 2)))))
+
+(ert-deftest a2ui-widget-org-view-folds-heading-with-tab ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "intro\n* One\nbody one\n* Two\nbody two"))
+         (buffer (nth 1 result))
+         (surface (nth 2 result)))
+    (with-current-buffer buffer
+      (let ((before (a2ui--surface-data surface))
+            (dispatched nil))
+        (goto-char (point-min))
+        (search-forward "* One")
+        (goto-char (match-beginning 0))
+        (cl-letf (((symbol-function 'a2ui-dispatch-action)
+                   (lambda (&rest _)
+                     (setq dispatched t)
+                     nil)))
+          (call-interactively (key-binding (kbd "TAB")))
+          (vui-flush-sync))
+        (should (string-match-p "intro" (buffer-string)))
+        (should (string-match-p "\\* One …" (buffer-string)))
+        (should-not (string-match-p "body one" (buffer-string)))
+        (should (string-match-p "body two" (buffer-string)))
+        (should-not dispatched)
+        (should (equal (a2ui--surface-data surface) before))
+        (goto-char (point-min))
+        (search-forward "* One")
+        (goto-char (match-beginning 0))
+        (call-interactively (key-binding (kbd "TAB")))
+        (vui-flush-sync)
+        (should (string-match-p "body one" (buffer-string)))))))
+
+(ert-deftest a2ui-widget-org-view-folds-nested-heading ()
+  (let* ((result (a2ui-test--org-view-surface
+                  "* One\nbody one\n** Sub\nsub body\n* Two\nbody two"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "** Sub")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should (string-match-p "\\*\\* Sub …" (buffer-string)))
+      (should-not (string-match-p "sub body" (buffer-string)))
+      (should (string-match-p "body one" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "* One")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should-not (string-match-p "\\*\\* Sub" (buffer-string)))
+      (should-not (string-match-p "body one" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-navigation-stays-in-widget ()
+  (let* ((result (a2ui-test--render-surface
+                  (format "[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"a\",\"b\"]},{\"id\":\"a\",\"component\":\"OrgView\",\"text\":%s},{\"id\":\"b\",\"component\":\"OrgView\",\"text\":%s}]"
+                          (a2ui-json-serialize
+                           "* One\nbody\n** Sub\nsub body\n* Two\nbody two")
+                          (a2ui-json-serialize
+                           "* Next widget\nnext body"))))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "* One")
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\*\\* Sub"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\* Two"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "n")))
+      (should (string-match-p
+               "\\* Two"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position))))
+      (call-interactively (key-binding (kbd "p")))
+      (should (string-match-p
+               "\\*\\* Sub"
+               (buffer-substring-no-properties (line-beginning-position)
+                                               (line-end-position)))))))
+
+(ert-deftest a2ui-widget-org-view-keymap-keeps-base-keys ()
+  (let* ((result (a2ui-test--org-view-surface "* Heading\nbody"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward "* Heading")
+      (goto-char (match-beginning 0))
+      (should (eq (key-binding (kbd "TAB")) 'vui-modes-org-view-toggle))
+      (should (eq (key-binding (kbd "<tab>")) 'vui-modes-org-view-toggle))
+      (should (eq (key-binding (kbd "n"))
+                  'vui-modes-org-view-next-heading))
+      (should (eq (key-binding (kbd "p"))
+                  'vui-modes-org-view-prev-heading))
+      (should (eq (key-binding (kbd "q")) 'vui-quit))
+      (should (eq (key-binding (kbd "g")) 'a2ui--refresh-or-insert))
+      (should-not (lookup-key (get-char-property (point) 'keymap)
+                              (kbd "C-c"))))))
+
+(ert-deftest a2ui-widget-org-view-empty-text-renders-nothing ()
+  (let* ((result (a2ui-test--org-view-surface "  \n  "))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "── \\[s\\] ──" (buffer-string)))
+      (should-not (string-match-p "invalid\\|unknown" (buffer-string))))))
+
+(ert-deftest a2ui-widget-org-view-works-without-org-modern ()
+  (let* ((vui-modes-org-modern nil)
+         (result (a2ui-test--org-view-surface
+                  "* One\nbody one\n* Two\nbody two"))
+         (buffer (nth 1 result)))
+    (with-current-buffer buffer
+      (should (string-match-p "\\* One" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "* One")
+      (should (memq 'org-level-1
+                    (ensure-list (get-text-property (match-beginning 0)
+                                                    'face))))
+      (goto-char (match-beginning 0))
+      (call-interactively (key-binding (kbd "TAB")))
+      (vui-flush-sync)
+      (should-not (string-match-p "body one" (buffer-string)))
+      (should (string-match-p "body two" (buffer-string))))))
 
 ;;; Interactive widgets
 

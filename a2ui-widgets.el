@@ -735,5 +735,16 @@ CONTEXT and SURFACE resolve the bindings."
        :content content
        :render-child render-child))))
 
+;;;; OrgView
+
+(a2ui-register-component
+ "OrgView"
+ (lambda (node context surface)
+   (vui-modes-org-view (a2ui-node-string node "text" context surface)
+                       :key (a2ui--widget-key 'org-view)))
+ :catalog a2ui-catalog-extensions
+ :schema (a2ui-json-parse
+          "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":[\"string\",\"object\"]}},\"required\":[\"text\"]}"))
+
 (provide 'a2ui-widgets)
 ;;; a2ui-widgets.el ends here
