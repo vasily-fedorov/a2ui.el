@@ -182,7 +182,7 @@ Insert a new section in `test/a2ui-test.el` immediately before `;;; Interactive 
 (ert-deftest a2ui-widget-vui-modes-dependency ()
   (require 'vui-modes)
   (should (fboundp 'vui-modes-org-view))
-  (should (fboundp 'vui-modes-org-view-map))
+  (should (boundp 'vui-modes-org-view-map))
   (should (fboundp 'vui-mode-propertize)))
 ```
 
