@@ -3778,19 +3778,41 @@ The process buffers are named \" *a2ui-a2a-out*\" and
     (should (string-match-p "action" captured))))
 
 (ert-deftest a2ui-json-embed-survives-non-ascii ()
-  ;; json-serialize returns a unibyte UTF-8 string; embedding it as a
-  ;; JSON value fails with "json-value-p" once it holds a non-ASCII
-  ;; character.  The action path depends on this round-tripping.
+  ;; a2ui-json-serialize returns a unibyte UTF-8 string on Emacs 30.1+
+  ;; and a multibyte string on Emacs 29.x/fallback; embedding a unibyte
+  ;; non-ASCII string as a JSON value fails with "json-value-p".  The
+  ;; action path depends on this round-tripping for both forms.
   (let* ((text "\u044f\u0447\u043c\u0435\u043d\u044c")
-         (embedded (a2ui-json-embed (list (cons "crop" text)))))
-    (should (multibyte-string-p embedded))
-    (should (equal (a2ui--jget (a2ui-json-parse embedded) "crop") text))
-    ;; and the embedded string is itself serializable
-    (let* ((body (list (cons "content" embedded)))
-           (back (a2ui-json-parse (a2ui-json-serialize body))))
-      (should (equal (a2ui--jget (a2ui-json-parse (a2ui--jget back "content"))
-                                 "crop")
-                     text)))))
+         (json (a2ui-json-serialize (list (cons "crop" text)))))
+    (should (equal (a2ui--jget (a2ui-json-parse json) "crop") text))
+    (let ((embedded (a2ui-json-embed (list (cons "crop" text)))))
+      (should (multibyte-string-p embedded))
+      (should (equal (a2ui--jget (a2ui-json-parse embedded) "crop") text))
+      ;; and the embedded string is itself serializable
+      (let* ((body (list (cons "content" embedded)))
+             (back (a2ui-json-parse (a2ui-json-serialize body))))
+        (should (equal (a2ui--jget (a2ui-json-parse (a2ui--jget back "content"))
+                                   "crop")
+                       text))))
+    ;; (a) serializer output is multibyte
+    (let ((multibyte-json "{\"crop\":\"\u044f\u0447\u043c\u0435\u043d\u044c\"}"))
+      (should (multibyte-string-p multibyte-json))
+      (cl-letf (((symbol-function 'a2ui-json-serialize)
+                 (lambda (_object) multibyte-json)))
+        (let ((embedded (a2ui-json-embed (list (cons "crop" text)))))
+          (should (equal embedded multibyte-json))
+          (should (multibyte-string-p embedded)))))
+    ;; (b) serializer output is unibyte UTF-8
+    (let ((unibyte-json (encode-coding-string
+                         "{\"crop\":\"\u044f\u0447\u043c\u0435\u043d\u044c\"}"
+                         'utf-8)))
+      (should-not (multibyte-string-p unibyte-json))
+      (cl-letf (((symbol-function 'a2ui-json-serialize)
+                 (lambda (_object) unibyte-json)))
+        (let ((embedded (a2ui-json-embed (list (cons "crop" text)))))
+          (should (multibyte-string-p embedded))
+          (should (equal (a2ui--jget (a2ui-json-parse embedded) "crop")
+                         text)))))))
 
 (ert-deftest a2ui-a2a-authorization-connection-option-wins ()
   ;; The connection option must win over auth-source, and stopping at

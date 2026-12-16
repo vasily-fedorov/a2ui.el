@@ -58,11 +58,16 @@
 
 (defun a2ui-json-embed (object)
   "Return OBJECT as a multibyte JSON string, safe to embed in JSON.
-`a2ui-json-serialize' hands back a unibyte UTF-8 string, which
-`json-serialize' refuses as a value (\"json-value-p\") as soon as it
-carries a non-ASCII character.  Decoding it first is what makes
-nested documents work at all."
-  (decode-coding-string (a2ui-json-serialize object) 'utf-8))
+`a2ui-json-serialize' returns a unibyte UTF-8 string on Emacs 30.1+
+and a multibyte string on Emacs 29.x or the `json.el' fallback.
+`json-serialize' refuses a unibyte non-ASCII string as a JSON value
+(\"json-value-p\"), so decode the unibyte form first; the multibyte
+form is already safe.  Either way the result is multibyte and safe
+to embed."
+  (let ((json (a2ui-json-serialize object)))
+    (if (multibyte-string-p json)
+        json
+      (decode-coding-string json 'utf-8))))
 
 (defun a2ui--keys->strings (value)
   "Return VALUE with JSON object keys turned into strings."
