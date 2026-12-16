@@ -12,9 +12,11 @@
 
 ;; The standard A2UI catalog and the `a2ui-extensions' catalog on top
 ;; of VUI.  Display components (Text, Icon, Image, AudioPlayer, Video)
-;; belong to the standard catalog; Badge, Progress and CodeBlock are
-;; extensions registered under `a2ui-catalog-extensions' and
-;; deliberately carry no schema.
+;; belong to the standard catalog; Badge, Progress, CodeBlock and
+;; OrgView are extensions registered under `a2ui-catalog-extensions'.
+;; Extensions carrying a `:schema' (currently OrgView) are advertised
+;; to the server through inline catalogs, while the schema-less ones
+;; (Badge, Progress, CodeBlock) are not.
 
 ;;; Code:
 

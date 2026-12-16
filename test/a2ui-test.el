@@ -1863,10 +1863,17 @@ binding is local to this call, so tests do not leak render state."
 
 (ert-deftest a2ui-widget-org-view-empty-text-renders-nothing ()
   (let* ((result (a2ui-test--org-view-surface "  \n  "))
+         (conn (nth 0 result))
          (buffer (nth 1 result)))
     (with-current-buffer buffer
-      (should (string-match-p "── \\[s\\] ──" (buffer-string)))
-      (should-not (string-match-p "invalid\\|unknown" (buffer-string))))))
+      (let ((text (string-trim
+                   (buffer-substring-no-properties (point-min) (point-max)))))
+        (should (equal text "── [s] ──"))
+        (should-not (string-match-p "⟪error\\|invalid\\|unknown" text))))
+    (should-not (seq-some (lambda (entry)
+                            (eq (nth 1 entry) 'error))
+                          (a2ui--connection-log conn)))
+    (should-not (a2ui--connection-last-error conn))))
 
 (ert-deftest a2ui-widget-org-view-works-without-org-modern ()
   (let* ((vui-modes-org-modern nil)

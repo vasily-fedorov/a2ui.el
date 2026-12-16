@@ -5,8 +5,8 @@
 A2UI (Agent-to-User Interface) renders generative interfaces from a JSON
 stream.  =a2ui.el= connects Emacs directly to A2UI servers over A2A
 (HTTP/SSE) or MCP (stdio / Streamable HTTP).  It renders surfaces with
-=vui.el=, which is declared in =Package-Requires=; install it from MELPA
-or your package manager.  The only external process is =curl=.
+=vui.el= and =vui-modes.el=, both declared in =Package-Requires=; install
+them from MELPA or your package manager.  The only external process is =curl=.
 
 * Installation
 
