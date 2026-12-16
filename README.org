@@ -24,8 +24,8 @@ entry yet, so a checkout (or =package-vc-install= from the URL) is the way:
 
 * Requirements
 
-- GNU Emacs 30.1 or newer, built with native JSON.  The standard Ubuntu
-  package is 29.x and will not do.
+- GNU Emacs 29.4 or newer.  Native JSON is used when available; builds
+  without it fall back to =json.el=.
 - =vui.el= 1.4.0 (declared in =Package-Requires=).
 - The system =curl= binary.
 

@@ -6,7 +6,7 @@ Three layers, each answering a different question. Unit tests answer
 answer "does a real server render through this client", which is the
 only one that has ever caught the integration defects in this package.
 
-Everything below runs on GNU Emacs 30.1 or newer with `vui.el` 1.4.0, the
+Everything below runs on GNU Emacs 29.4 or newer with `vui.el` 1.4.0, the
 system `curl` binary, and no other third-party Emacs packages.
 
 ## Unit tests
@@ -75,8 +75,8 @@ function RPC (`a2ui-call-renderer-function-*`,
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
 (`a2ui-validation-*`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite reports 291 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 291.
+(`a2ui-.*-logs-.*-frame`). The suite reports 292 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 292.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate

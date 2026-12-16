@@ -4,7 +4,7 @@ Instructions for anyone, human or agent, working in this repository.
 
 ## What this is
 
-`a2ui.el` is a native A2UI client and renderer for GNU Emacs 30.1+: it
+`a2ui.el` is a native A2UI client and renderer for GNU Emacs 29.4+: it
 connects directly to A2A servers (JSON-RPC over HTTP/SSE), AG-UI
 endpoints, and MCP servers (stdio, Streamable HTTP), and renders the
 generative interfaces they send through VUI.  No wrapper servers; the
@@ -12,9 +12,10 @@ only external process is `curl`.
 
 ## Environment
 
-- GNU Emacs **30.1 or newer** is required (this machine has 30.2). Ubuntu's
-  packaged 29.3 cannot run the code: it lacks the native-JSON behaviour the
-  renderer depends on. Do not "make it work on 29" - that is out of scope.
+- GNU Emacs **29.4 or newer** is required (this machine has 30.2; Ubuntu 24.04's
+  stock 29.3 is below this floor). Native JSON is used when available; Emacs 29.x
+  builds without it fall back to `json.el`. Run the suite and compile gate on
+  both 29.4 and 30.x when touching JSON or auth-source.
 - `vui.el` **1.4.0** is a `Package-Requires` dependency. Batch tests and the
   compile gate load it from a checkout at `$VUI_DIR` (default
   `/tmp/vui-el`); set `VUI_DIR` to your own checkout if it lives elsewhere.
@@ -28,7 +29,7 @@ only external process is `curl`.
 All commands run from the repository root.
 
 ```sh
-# Unit tests (291 tests, offline, no process or socket except the one
+# Unit tests (292 tests, offline, no process or socket except the one
 # documented closed-port failure test).  The runner defaults VUI_DIR
 # to /tmp/vui-el.
 ./test/run-tests.sh
@@ -63,9 +64,12 @@ root and in `test/` and rerun.
   passes `t` and is correct; the hazard is only a hand-typed selector.
 - **Always delete `.elc` after the compile gate**, otherwise the suite
   loads compiled files and the counts drift.
-- **`json-parse-string` yields symbol keys and `json-serialize` rejects
-  string keys.** The `a2ui--keys->strings` / `a2ui--strings->symbols`
-  helpers exist for that boundary; do not bypass them.
+- **Native `json-parse-string` interns keys as symbols and
+  `json-serialize` rejects string keys.** All callers must go through
+  `a2ui-json-parse`, `a2ui-json-serialize`, and `a2ui-json-embed`, which
+  preserve the string-key boundary and handle the `json.el` fallback.
+  `a2ui-json-serialize` may return unibyte on Emacs 30.x or multibyte on
+  Emacs 29.x, so use `a2ui-json-embed` for nested JSON.
 - **`let` initialises all values before binding**, so callbacks that close
   over each other need `let*`.
 - **An A2A Task result carries its parts in `result.artifacts[].parts` and
