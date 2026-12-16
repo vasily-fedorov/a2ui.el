@@ -192,15 +192,20 @@ a2ui.el             команды: a2ui-connect-a2a, a2ui-connect-mcp, a2ui-ren
 | `deleteSurface` | удаляет секцию из буфера и чистит `regions`, `components`, `data` |
 | `callRendererFunction` (v1.0) | проверяет `catalogId`, регистрацию функции, `allowed-callers`, `requires-user-activation` и поверхность; исполняет функцию и отвечает `rendererFunctionResponse` |
 | `agentFunctionResponse` (v1.0) | резолвит ожидающий вызов из `:pending-agent-calls`; без совпадения или без `value`/`error` пишет `INVALID_FUNCTION_RESPONSE` |
+| `callAgentFunction` (v1.0, исходящий) | `a2ui-call-agent-function` и fallback-маршрутизация `@call`/`action.functionCall`; регистрирует ожидающий callback, кэширует результат на поверхности |
 
 Функции рендерера регистрируются `a2ui-register-function` / `a2ui-unregister-function`
 с `allowed-callers` (`rendererOnly`, `agentOnly`, `rendererOrAgent`) и
 `requires-user-activation`. `rendererFunctionResponse` уходит через
 `a2ui--connection-response-sender`: A2A отправляет его как `message/send` с DataPart,
-MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый транспорт такого
-канала не имеют: вызов не исполняется, в лог пишется предупреждение
-`RENDERER_FUNCTION_UNAVAILABLE`. Исходящий `callAgentFunction` от клиента не
-реализован (документированное ограничение).
+MCP как `tools/call` `a2ui_function_response`, AG-UI как новый run в том же `threadId`
+с `forwardedProps.a2uiRendererFunctionResponse` и полным конвертом в
+`forwardedProps.a2ui`. Файловый транспорт канала не имеет: вызов не исполняется,
+в лог пишется предупреждение `RENDERER_FUNCTION_UNAVAILABLE`. Исходящий
+`callAgentFunction` реализован: `callFunction.catalogId` разрешается (явный,
+поверхности, затем basic v1.0), аргументы вычисляются, ответ `agentFunctionResponse`
+резолвит pending; для реактивных `@call` результат кэшируется на поверхности и
+перерисовывает её. Подробности — в `docs/superpowers/specs/2026-12-16-a2ui-v10-functions-design.md`.
 
 Неизвестный конверт: предупреждение `UNKNOWN_MESSAGE` в лог соединения, не ошибка;
 `last-error` не устанавливается и обработчики ошибок не вызываются.
@@ -246,6 +251,7 @@ MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый тр
 (a2ui-dispatch-action SOURCE-ID ACTION-NAME &optional ACTION-CONTEXT)
 (a2ui-unregister-component NAME &optional CATALOG)
 (a2ui-list-components &optional CATALOG)
+(a2ui-call-agent-function NAME &rest OPTIONS)
 ```
 
 - Реестр — хеш `(catalog . name) -> plist(:render :schema)`.
@@ -266,7 +272,7 @@ MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый тр
 |---|---|
 | v0.8 | `userAction {name, surfaceId, sourceComponentId, timestamp, context}` |
 | v0.9 / v0.9.1 | `action {name, surfaceId, sourceComponentId, timestamp, context}` |
-| v1.0 | `action {...}` (исходящий `callAgentFunction` не реализован; `rendererFunctionResponse` уходит отдельным ответом на `callRendererFunction`) |
+| v1.0 | `action {...}`; `action.functionCall` и неизвестный `@call` уходят как `callAgentFunction`, `rendererFunctionResponse` — отдельным ответом на `callRendererFunction` |
 
 `context`: массив `{key, value}` из компонента разрешается в объект на отправке.
 `sendDataModel` → снимок корня data model кладётся в metadata транспорта.
@@ -282,7 +288,8 @@ MCP как `tools/call` `a2ui_function_response`. AG-UI и файловый тр
 `VALIDATION_ERROR`.
 Ошибки рендерятся в секцию `⚠` в конце буфера и всегда пишутся в лог соединения.
 Предупреждения (`UNKNOWN_MESSAGE`, `RENDERER_FUNCTION_UNAVAILABLE`,
-`INVALID_FUNCTION_CALL`, `INVALID_FUNCTION_RESPONSE`, `ACTIVITY_DELTA_UNKNOWN`,
+`AGENT_FUNCTION_UNAVAILABLE`, `INVALID_FUNCTION_CALL`,
+`INVALID_FUNCTION_RESPONSE`, `DUPLICATE_FUNCTION_CALL`, `ACTIVITY_DELTA_UNKNOWN`,
 `ACTIVITY_DELTA_INVALID`)
 пишутся в лог соединения через `a2ui--report-warning` и не ставят `last-error`.
 
@@ -504,8 +511,9 @@ v0.8 проверяет только `required`. Невалидный компо
 - Реестр: регистрация, `:override nil`, `:catalog`, capabilities для трёх версий.
 - Действия: конверты v0.8/v0.9/v1.0, разворачивание `context` из массива в объект,
   `sendDataModel`.
-- Функции рендерера: регистрация, `allowed-callers`, `catalogId`, ответ через A2A/MCP,
-  fail-closed на AG-UI и файловом транспорте, `agentFunctionResponse`.
+- Функции рендерера: регистрация, `allowed-callers`, `catalogId`, ответ через A2A/MCP
+  и AG-UI (`forwardedProps`), fail-closed только на файловом транспорте,
+  `agentFunctionResponse`, исходящий `callAgentFunction`, fallback `@call` с кэшем.
 - Валидация схем (`VALIDATION_ERROR`, `⟪invalid: ...⟫`), RFC 6902 JSON Patch,
   хранилище активностей `ACTIVITY_SNAPSHOT`/`ACTIVITY_DELTA`, логирование кадров.
 - Дифф: выбор узла для перерисовки, обратный индекс путей, сохранение фокуса.

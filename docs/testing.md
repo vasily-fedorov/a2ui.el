@@ -71,12 +71,15 @@ the same child id and array path do not collide, and
 container drops its rows. VUI renderer and plugin contract coverage lives
 in `a2ui-vui-*` and `a2ui-plugin-*`. The other recent groups cover v1.0
 function RPC (`a2ui-call-renderer-function-*`,
-`a2ui-agent-function-response-*`, `a2ui-a2a-response-request-shape`),
+`a2ui-agent-function-response-*`, `a2ui-a2a-response-request-shape`,
+`a2ui-call-agent-function-*`, `a2ui-resolve-call-*`,
+`a2ui-widget-button-function-call-*`, `a2ui-a2a-send-call-function-*`,
+`a2ui-a2a-agui-*`, `a2ui-agui-*`, `a2ui-mcp-call-agent-function-*`),
 RFC 6902 JSON Patch (`a2ui-json-patch-applies-rfc6902-operations`,
 `a2ui-a2a-activity-delta-*`), schema validation
 (`a2ui-validation-*`), and frame logging
-(`a2ui-.*-logs-.*-frame`). The suite reports 292 tests, and
-`grep -c '^(ert-deftest' test/a2ui-test.el` is 292.
+(`a2ui-.*-logs-.*-frame`). The suite reports 307 tests, and
+`grep -c '^(ert-deftest' test/a2ui-test.el` is 307.
 `docs/templates.md` records the measurements.
 
 ## Byte-compilation gate

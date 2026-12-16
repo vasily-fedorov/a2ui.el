@@ -188,6 +188,13 @@ The public helpers available to renderers are:
 - =a2ui-write-value= takes =(PATH VALUE &optional SURFACE)=, sets a
   data-model value, requests a redraw and returns non-nil when it
   changed.
+- =a2ui-call-agent-function= takes
+  =(NAME &rest OPTIONS)= and sends a v1.0 =callAgentFunction= request
+  to the agent.  Options are a keyword plist (=:args=, =:surface=,
+  =:catalog=, =:connection=, =:callback=, =:function-call-id=) or
+  positional =ARGS [SURFACE [CALLBACK [CATALOG]]]=.  The callback
+  receives the matching =agentFunctionResponse=; the call returns the
+  sent envelope or =nil= when no channel is available.
 
 Components registered with a schema appear in =inlineCatalogs=; servers
 that declare =acceptsInlineCatalogs= can then use them.
@@ -215,6 +222,29 @@ answered with =INVALID_FUNCTION_CALL=; an error in the handler becomes
 (=required=, =regex=, =length=, =numeric=, =email=, =formatString=,
 =formatNumber=, =formatCurrency=, =formatDate=, =pluralize=, =openUrl=,
 =and=, =or=, =not=) stay =rendererOnly=.
+
+The reverse direction is supported too: a component binding, a
+=Button= action of the form ={functionCall: {@call, args, catalogId}}=
+or a widget can call an agent function.  If the function has no local
+implementation, the client sends =callAgentFunction= with the resolved
+=catalogId= and arguments, keeps a pending callback in
+=:pending-agent-calls= and resolves it when =agentFunctionResponse=
+arrives.  Resolved values are cached per surface and the surface is
+repainted, so bindings can show autocomplete or validation results
+without resending an in-flight request.  Example:
+
+#+begin_src elisp
+  (a2ui-call-agent-function
+   "lookupStock"
+   :args '((sku . "A-1"))
+   :callback (lambda (response)
+               (message "%S" response)))
+#+end_src
+
+Over A2A the call travels as a DataPart; over MCP it is the reserved
+=a2ui_call_function= tool; over AG-UI it is a run in the same thread
+whose =forwardedProps= carries =a2uiCallAgentFunction= (and the full
+envelope under =a2ui=), with an empty =messages= array.
 
 * Compatibility notes
 
@@ -250,11 +280,15 @@ answered with =INVALID_FUNCTION_CALL=; an error in the handler becomes
   =docs/templates.md=.
 - v1.0 renderer functions are registered with =a2ui-register-function=
   (with =:allowed-callers= and =:requires-user-activation=) and answered
-  over A2A =message/send= or MCP =tools/call= (=a2ui_function_response=),
-  while AG-UI and file replay fail closed with
-  =RENDERER_FUNCTION_UNAVAILABLE=.  Incoming =agentFunctionResponse=
-  resolves pending renderer-initiated calls; outgoing =callAgentFunction=
-  is not implemented.
+  over A2A =message/send=, MCP =tools/call= (=a2ui_function_response=)
+  and AG-UI (a new run in the same thread whose
+  =forwardedProps.a2uiRendererFunctionResponse= carries the body, with
+  the full envelope under =forwardedProps.a2ui=).  Only file replay has
+  no return channel and fails closed with =RENDERER_FUNCTION_UNAVAILABLE=.
+  Incoming =agentFunctionResponse= resolves pending renderer-initiated
+  calls; outgoing =callAgentFunction= is sent with
+  =a2ui-call-agent-function= or by =action.functionCall=/unknown
+  =@call= fallback routing.
 - Component props are validated against the standard catalog schemas
   (v0.8 checks =required= only) and against a registered component's
   =:schema=; dynamic values are skipped, violations log

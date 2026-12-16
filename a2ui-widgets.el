@@ -325,6 +325,53 @@ Understands v0.8 {name, context} and v0.9+ {event: {name, context}}."
          ((a2ui--jget action "name")
           (cons (a2ui--jget action "name") (a2ui--jget action "context"))))))))
 
+(defun a2ui--action-function-call (node)
+  "Return the `functionCall' action object of NODE, or nil."
+  (let* ((action (a2ui--unwrap-raw (a2ui--node-prop node "action")))
+         (call (and (a2ui--jobject-p action)
+                    (or (a2ui--jget action "functionCall")
+                        (a2ui--jget action "function")))))
+    (when (a2ui--jobject-p call) call)))
+
+(defun a2ui--dispatch-function-call (call context-path _source-id surface)
+  "Execute functionCall action CALL on SURFACE.
+Arguments are resolved against CONTEXT-PATH.  A local implementation runs
+immediately; otherwise the call is routed through `callAgentFunction'."
+  (let* ((connection a2ui--current-connection)
+         (name (or (a2ui--jget call "@call")
+                   (a2ui--jget call "call")))
+         (catalog (a2ui--function-catalog-id
+                   surface (a2ui--jget call "catalogId")))
+         (definition (and (stringp name)
+                          (a2ui--function-definition name catalog)))
+         (args (a2ui--resolve-call-args (a2ui--jget call "args")
+                                        context-path surface)))
+    (cond
+     ((not (stringp name))
+      (a2ui--report-warning connection "INVALID_FUNCTION_CALL"
+                            "functionCall action without a function name")
+      nil)
+     ((and definition (plist-get definition :handler))
+      (a2ui--invoke-function-definition connection name definition args
+                                        context-path surface t)
+      nil)
+     ((and connection (a2ui--can-route-agent-call-p connection surface))
+      (a2ui-call-agent-function
+       name
+       :args args
+       :surface surface
+       :catalog catalog
+       :connection connection
+       :callback
+       (lambda (payload)
+         (when (a2ui--jhas payload "error")
+           (a2ui--report-agent-function-error connection name payload)))))
+     (t
+      (a2ui--report-error connection "UNKNOWN_FUNCTION"
+                          (format "Unknown A2UI function: %s" name)
+                          'function)
+      nil))))
+
 (defun a2ui--node-label (node context surface)
   "Return the visible label of NODE.
 A Button usually points at a child Text component; CONTEXT and
@@ -405,17 +452,25 @@ A binding may resolve to a string or to JSON null, neither of which
  (lambda (node context surface)
    (let* ((label (a2ui--node-label node context surface))
           (action (a2ui--action-of node))
+          (function-call (a2ui--action-function-call node))
+          (call-name (or (and function-call
+                              (or (a2ui--jget function-call "@call")
+                                  (a2ui--jget function-call "call")))
+                         (car action)))
           (target-id (a2ui--node-id node)))
      (vui-button label
                  :key (a2ui--widget-key 'button)
-                 :help-echo (or (car action) label)
+                 :help-echo (or call-name label)
                  :on-click
                  (lambda ()
                    (let ((a2ui--current-surface surface)
                          (a2ui--current-connection a2ui--current-connection))
-                     (a2ui-dispatch-action target-id
-                                           (or (car action) "click")
-                                           (cdr action))))))))
+                     (if function-call
+                         (a2ui--dispatch-function-call function-call context
+                                                       target-id surface)
+                       (a2ui-dispatch-action target-id
+                                             (or (car action) "click")
+                                             (cdr action)))))))))
 
 (a2ui-register-component
  "TextField"

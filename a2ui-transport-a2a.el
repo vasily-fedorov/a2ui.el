@@ -59,6 +59,7 @@ see `a2ui--authorization' for the full order."
   '("createSurface" "updateComponents" "updateDataModel" "deleteSurface"
     "surfaceUpdate" "beginRendering" "dataModelUpdate"
     "callRendererFunction" "agentFunctionResponse"
+    "callAgentFunction" "rendererFunctionResponse"
     "action" "userAction" "error")
   "Keys that identify an A2UI envelope.")
 
@@ -265,6 +266,35 @@ with HTTP 400 by an AG-UI endpoint."
                       (cons "a2uiAction"
                             (list (cons "userAction"
                                         (a2ui--action-payload envelope)))))))))
+
+(defun a2ui-a2a-agui-envelope-request (connection envelope)
+  "Return the AG-UI run body carrying renderer-to-agent ENVELOPE.
+Function RPC messages have no JSON-RPC side channel over AG-UI, so they
+travel in `forwardedProps' with empty `messages'.  The canonical keys
+carry the inner message body (`a2uiCallAgentFunction',
+`a2uiRendererFunctionResponse'); the full envelope is also listed under
+`a2ui' for AG-UI/A2UI middleware variants that read a list of envelopes."
+  (let* ((thread (or (a2ui--connection-context-id connection)
+                     (format "a2ui-%s" (format-time-string "%s%N"))))
+         (capabilities (a2ui-get-client-capabilities
+                        (a2ui--connection-version connection)))
+         (call (a2ui--jget envelope "callAgentFunction"))
+         (response (a2ui--jget envelope "rendererFunctionResponse"))
+         (extra nil))
+    (cond
+     ((and call (a2ui--jobject-p call))
+      (setq extra (list (cons "a2uiCallAgentFunction" call))))
+     ((and response (a2ui--jobject-p response))
+      (setq extra (list (cons "a2uiRendererFunctionResponse" response)))))
+    (list (cons "threadId" thread)
+          (cons "runId" (a2ui--agui-run-id))
+          (cons "messages" (vector))
+          (cons "forwardedProps"
+                (append
+                 (list (cons "a2uiRendererCapabilities" capabilities)
+                       (cons "a2uiClientCapabilities" capabilities))
+                 extra
+                 (list (cons "a2ui" (vector envelope))))))))
 
 (defun a2ui-a2a-request (connection text &optional method)
   "Return the JSON-RPC request for TEXT over CONNECTION.
@@ -722,16 +752,18 @@ The request carries ENVELOPE as its only part."
           (cons "params" (list (cons "message" message))))))
 
 (defun a2ui-a2a-send-renderer-response (connection envelope)
-  "Send rendererFunctionResponse ENVELOPE to the A2A server of CONNECTION."
-  (let* ((body (a2ui-json-serialize
-                (a2ui-a2a-response-request connection envelope)))
-         (file (make-temp-file "a2ui_a2a" nil ".json"))
-         (coding-system-for-write 'utf-8-unix))
-    (with-temp-file file (insert body))
-    (a2ui--log-frame connection 'sent body)
-    (a2ui--a2a-start-process connection file
-                             (lambda (chunk)
-                               (a2ui-a2a-handle-chunk connection chunk)))))
+  "Send rendererFunctionResponse ENVELOPE to the server of CONNECTION."
+  (if (eq (a2ui-a2a-protocol connection) 'agui)
+      (a2ui-a2a-send-envelope connection envelope)
+    (let* ((body (a2ui-json-serialize
+                  (a2ui-a2a-response-request connection envelope)))
+           (file (make-temp-file "a2ui_a2a" nil ".json"))
+           (coding-system-for-write 'utf-8-unix))
+      (with-temp-file file (insert body))
+      (a2ui--log-frame connection 'sent body)
+      (a2ui--a2a-start-process connection file
+                               (lambda (chunk)
+                                 (a2ui-a2a-handle-chunk connection chunk))))))
 
 (defun a2ui--a2a-buffer-text (buffer)
   "Return the text of BUFFER, or an empty string when it is gone."
@@ -907,6 +939,13 @@ options so `a2ui-disconnect' and the sentinel can reach it."
                              (lambda (chunk)
                                (a2ui-a2a-handle-chunk connection chunk)))))
 
+(defun a2ui-a2a-agui-request-for (connection envelope)
+  "Return the AG-UI run body for ENVELOPE on CONNECTION."
+  (if (or (a2ui--jhas envelope "action")
+          (a2ui--jhas envelope "userAction"))
+      (a2ui-a2a-agui-action-request connection envelope)
+    (a2ui-a2a-agui-envelope-request connection envelope)))
+
 (defun a2ui-a2a-send-envelope (connection envelope)
   "Send an A2UI ENVELOPE, such as a user action, to CONNECTION."
   (let ((file (make-temp-file "a2ui_a2a" nil ".json"))
@@ -917,8 +956,11 @@ options so `a2ui-disconnect' and the sentinel can reach it."
     (with-temp-file file
       (let ((body (a2ui-json-serialize
                    (if (eq (a2ui-a2a-protocol connection) 'agui)
-                       (a2ui-a2a-agui-action-request connection envelope)
-                     (a2ui-a2a-envelope-request connection envelope)))))
+                       (a2ui-a2a-agui-request-for connection envelope)
+                     (if (or (a2ui--jhas envelope "callAgentFunction")
+                             (a2ui--jhas envelope "rendererFunctionResponse"))
+                         (a2ui-a2a-response-request connection envelope)
+                       (a2ui-a2a-envelope-request connection envelope))))))
         (insert body)
         (a2ui--log-frame connection 'sent body)))
     (setf (a2ui--connection-sse connection) (a2ui--make-sse))
@@ -978,10 +1020,12 @@ card speaks."
     (setf (a2ui--connection-send connection)
           (lambda (envelope &optional _meta)
             (a2ui-a2a-send-envelope connection envelope)))
-    (when (eq (or protocol 'a2a) 'a2a)
-      (setf (a2ui--connection-response-sender connection)
-            (lambda (envelope)
-              (a2ui-a2a-send-renderer-response connection envelope))))
+    (setf (a2ui--connection-call-sender connection)
+          (lambda (envelope)
+            (a2ui-a2a-send-envelope connection envelope)))
+    (setf (a2ui--connection-response-sender connection)
+          (lambda (envelope)
+            (a2ui-a2a-send-renderer-response connection envelope)))
     (a2ui--buffer-create connection)
     connection))
 

@@ -4655,4 +4655,372 @@ JSON false parses to `a2ui--false', so a nil test would never fire."
                          "VALIDATION_ERROR")))
       (a2ui-unregister-component "Custom" "customcat"))))
 
+(defun a2ui-test--call-connection ()
+  "Return a v1.0 connection suitable for callAgentFunction tests."
+  (let ((conn (a2ui-test--conn)))
+    (setf (a2ui--connection-version conn) "v1.0")
+    conn))
+
+(ert-deftest a2ui-call-agent-function-sends-envelope-and-resolves-pending ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"
+                                      :catalog-id "cat"))
+         (sent nil)
+         (seen nil))
+    (setf (a2ui--surface-data surface)
+          (a2ui-json-parse "{\"sku\":\"A-1\"}"))
+    (puthash "s" surface (a2ui--connection-surfaces conn))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta) (push envelope sent)))
+    (let* ((envelope
+            (a2ui-call-agent-function
+             "lookupStock"
+             :args (a2ui-json-parse "{\"sku\":{\"@path\":\"/sku\"}}")
+             :surface surface
+             :connection conn
+             :callback (lambda (payload) (setq seen payload))))
+           (call (a2ui--jget envelope "callAgentFunction"))
+           (call-id (a2ui--jget call "functionCallId"))
+           (call-function (a2ui--jget call "callFunction"))
+           (pending (plist-get (a2ui--connection-options conn)
+                               :pending-agent-calls)))
+      (should envelope)
+      (should (equal (car sent) envelope))
+      (should (equal (a2ui--jget envelope "version") "1.0"))
+      (should (equal (a2ui--jget call "surfaceId") "s"))
+      (should (stringp call-id))
+      (should (string-prefix-p "call-" call-id))
+      (should (equal (a2ui--jget call-function "@call") "lookupStock"))
+      (should (equal (a2ui--jget call-function "catalogId") "cat"))
+      (should (equal (a2ui--jget (a2ui--jget call-function "args") "sku")
+                     "A-1"))
+      (should (gethash call-id pending))
+      (a2ui-handle-message
+       conn
+       (a2ui-json-parse
+        (format "{\"agentFunctionResponse\":{\"functionCallId\":\"%s\",\"value\":{\"inStock\":true}}}"
+                call-id)))
+      (should seen)
+      (should (eq (a2ui--jget (a2ui--jget seen "value") "inStock") t))
+      (should-not (gethash call-id pending))
+      (should-not (a2ui--connection-last-error conn)))))
+
+(ert-deftest a2ui-call-agent-function-without-channel-warns ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"))
+         (sent nil))
+    (setf (a2ui--connection-send conn) nil)
+    (setf (a2ui--connection-call-sender conn) nil)
+    (puthash "s" surface (a2ui--connection-surfaces conn))
+    (should-not (a2ui-call-agent-function
+                 "lookupStock" :surface surface :connection conn))
+    (should-not sent)
+    (should-not (a2ui--connection-last-error conn))
+    (let ((entry (car (a2ui--connection-log conn))))
+      (should (equal (nth 1 entry) 'warning))
+      (should (equal (nth 2 entry) "AGENT_FUNCTION_UNAVAILABLE")))))
+
+(ert-deftest a2ui-resolve-call-runs-local-function-with-resolved-args ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"
+                                      :catalog-id "cat"))
+         (sent nil)
+         (called nil))
+    (setf (a2ui--surface-data surface)
+          (a2ui-json-parse "{\"email\":\"a@b.co\"}"))
+    (setf (a2ui--connection-send conn)
+          (lambda (&rest _) (setq sent t)))
+    (unwind-protect
+        (progn
+          (a2ui-register-function
+           "localEcho"
+           (lambda (args _context _surf)
+             (setq called args)
+             (a2ui--jget args "value"))
+           :catalog "cat")
+          (let ((a2ui--current-connection conn))
+            (should (equal
+                     (a2ui-resolve-value
+                      (list :call "localEcho"
+                            (list (cons "value" (list :path "/email")))
+                            "cat")
+                      nil surface)
+                     "a@b.co")))
+          (should (equal (a2ui--jget called "value") "a@b.co"))
+          (should-not sent))
+      (a2ui-unregister-function "localEcho" "cat"))))
+
+(ert-deftest a2ui-resolve-call-routes-unknown-once-and-caches ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"
+                                      :catalog-id "cat"))
+         (sent nil)
+         (call-id nil))
+    (setf (a2ui--surface-data surface)
+          (a2ui-json-parse "{\"sku\":\"A-1\"}"))
+    (puthash "s" surface (a2ui--connection-surfaces conn))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta)
+            (push envelope sent)
+            (setq call-id
+                  (a2ui--jget (a2ui--jget envelope "callAgentFunction")
+                              "functionCallId"))))
+    (let ((a2ui--current-connection conn)
+          (a2ui--render-synchronously t)
+          (form (list :call "lookupStock"
+                      (list (cons "sku" (list :path "/sku")))
+                      "cat")))
+      (should-not (a2ui-resolve-value form nil surface))
+      (should (= (length sent) 1))
+      (let* ((call (a2ui--jget (car sent) "callAgentFunction"))
+             (call-function (a2ui--jget call "callFunction")))
+        (should (equal (a2ui--jget call "surfaceId") "s"))
+        (should (equal (a2ui--jget call-function "@call") "lookupStock"))
+        (should (equal (a2ui--jget call-function "catalogId") "cat"))
+        (should (equal (a2ui--jget (a2ui--jget call-function "args") "sku")
+                       "A-1")))
+      ;; A second render while the answer is pending must not resend.
+      (should-not (a2ui-resolve-value form nil surface))
+      (should (= (length sent) 1))
+      (a2ui-handle-message
+       conn
+       (a2ui-json-parse
+        (format "{\"agentFunctionResponse\":{\"functionCallId\":\"%s\",\"value\":\"ok\"}}"
+                call-id)))
+      (should (equal (a2ui-resolve-value form nil surface) "ok"))
+      (should (= (length sent) 1))
+      (should-not (a2ui--connection-last-error conn)))))
+
+(ert-deftest a2ui-resolve-call-reports-agent-error ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"
+                                      :catalog-id "cat"))
+         (sent nil)
+         (call-id nil))
+    (puthash "s" surface (a2ui--connection-surfaces conn))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta)
+            (push envelope sent)
+            (setq call-id
+                  (a2ui--jget (a2ui--jget envelope "callAgentFunction")
+                              "functionCallId"))))
+    (let ((a2ui--current-connection conn)
+          (a2ui--render-synchronously t)
+          (form (list :call "failLookup" nil "cat")))
+      (a2ui-resolve-value form nil surface)
+      (a2ui-handle-message
+       conn
+       (a2ui-json-parse
+        (format "{\"agentFunctionResponse\":{\"functionCallId\":\"%s\",\"error\":{\"code\":\"UNKNOWN_FUNCTION\",\"message\":\"nope\"}}}"
+                call-id)))
+      (should (equal (plist-get (a2ui--connection-last-error conn) :code)
+                     "EXPRESSION_ERROR"))
+      (should (string-match-p "failLookup"
+                              (plist-get (a2ui--connection-last-error conn)
+                                         :message)))
+      (should-not (a2ui-resolve-value form nil surface))
+      (should (= (length sent) 1)))))
+
+(ert-deftest a2ui-widget-button-function-call-routes-to-agent ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"functionCall\":{\"@call\":\"lookup\",\"catalogId\":\"cat\",\"args\":{\"q\":{\"@path\":\"/q\"}}}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Lookup\"}]"
+                  "{\"q\":\"needle\"}"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (sent nil))
+    (with-current-buffer buffer
+      (setf (a2ui--connection-send conn)
+            (lambda (envelope &optional _meta) (push envelope sent)))
+      (goto-char (point-min))
+      (should (search-forward "Lookup" nil t))
+      (should (vui-activate (match-beginning 0)))
+      (should sent)
+      (let* ((call (a2ui--jget (car sent) "callAgentFunction"))
+             (call-function (a2ui--jget call "callFunction")))
+        (should (equal (a2ui--jget call "surfaceId") "s"))
+        (should (equal (a2ui--jget call-function "@call") "lookup"))
+        (should (equal (a2ui--jget call-function "catalogId") "cat"))
+        (should (equal (a2ui--jget (a2ui--jget call-function "args") "q")
+                       "needle"))))))
+
+(ert-deftest a2ui-widget-button-function-call-runs-locally ()
+  (let* ((result (a2ui-test--render-surface
+                  "[{\"id\":\"root\",\"component\":\"Button\",\"child\":\"label\",\"action\":{\"functionCall\":{\"@call\":\"localClick\",\"catalogId\":\"cat\"}}},{\"id\":\"label\",\"component\":\"Text\",\"text\":\"Local\"}]"))
+         (conn (nth 0 result))
+         (buffer (nth 1 result))
+         (sent nil)
+         (called nil))
+    (unwind-protect
+        (progn
+          (a2ui-register-function
+           "localClick"
+           (lambda (_args _context _surface) (setq called t) "ok")
+           :catalog "cat")
+          (with-current-buffer buffer
+            (setf (a2ui--connection-send conn)
+                  (lambda (envelope &optional _meta) (push envelope sent)))
+            (goto-char (point-min))
+            (should (search-forward "Local" nil t))
+            (should (vui-activate (match-beginning 0)))
+            (should called)
+            (should-not sent)))
+      (a2ui-unregister-function "localClick" "cat"))))
+
+(ert-deftest a2ui-a2a-agui-envelope-request-shape ()
+  (let* ((conn (a2ui-test--conn))
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"callAgentFunction\":{\"surfaceId\":\"s\",\"functionCallId\":\"c1\",\"callFunction\":{\"@call\":\"lookup\",\"args\":{\"q\":\"x\"}}}}"))
+         (request (a2ui-a2a-agui-envelope-request conn envelope))
+         (props (a2ui--jget request "forwardedProps"))
+         (body (a2ui--jget props "a2uiCallAgentFunction"))
+         (list (a2ui--jget props "a2ui")))
+    (setf (a2ui--connection-context-id conn) "thread-7")
+    (should (equal (length (a2ui--jget request "messages")) 0))
+    (should (equal (a2ui--jget body "surfaceId") "s"))
+    (should (equal (a2ui--jget body "functionCallId") "c1"))
+    (should (equal (a2ui--jget (a2ui--jget body "callFunction") "@call")
+                   "lookup"))
+    (should (vectorp list))
+    (should (equal (a2ui--jget (aref list 0) "callAgentFunction")
+                   (a2ui--jget envelope "callAgentFunction")))
+    (should (a2ui--jget props "a2uiRendererCapabilities"))
+    (should (a2ui--jget props "a2uiClientCapabilities"))))
+
+(ert-deftest a2ui-a2a-agui-send-call-function-uses-forwarded-props ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil)
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"callAgentFunction\":{\"surfaceId\":\"s\",\"functionCallId\":\"c1\",\"callFunction\":{\"@call\":\"lookup\"}}}")))
+    (setf (a2ui--connection-options conn) (list :protocol 'agui))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-envelope conn envelope))
+    (should (string-match-p "\"forwardedProps\"" captured))
+    (should (string-match-p "\"a2uiCallAgentFunction\"" captured))
+    (should (string-match-p "\"messages\":\\[\\]" captured))
+    (should-not (string-match-p "\"jsonrpc\"" captured))))
+
+(ert-deftest a2ui-a2a-agui-renderer-response-uses-forwarded-props ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil)
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"rendererFunctionResponse\":{\"functionCallId\":\"c1\",\"value\":\"ok\"}}")))
+    (setf (a2ui--connection-options conn) (list :protocol 'agui))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-renderer-response conn envelope))
+    (let* ((request (a2ui-json-parse captured))
+           (props (a2ui--jget request "forwardedProps"))
+           (body (a2ui--jget props "a2uiRendererFunctionResponse")))
+      (should (equal (length (a2ui--jget request "messages")) 0))
+      (should (equal (a2ui--jget body "functionCallId") "c1"))
+      (should (equal (a2ui--jget body "value") "ok"))
+      (should (a2ui--jget props "a2ui"))
+      (should-not (string-match-p "\"jsonrpc\"" captured)))))
+
+(ert-deftest a2ui-a2a-connect-agui-sets-function-senders ()
+  (cl-letf (((symbol-function 'a2ui-a2a-fetch-card) (lambda (_url) nil))
+            ((symbol-function 'a2ui--buffer-create)
+             (lambda (_connection) nil)))
+    (let ((conn (a2ui-a2a-connect "https://example.test/awp"
+                                  "v1.0" "agui" 'agui)))
+      (should (functionp (a2ui--connection-send conn)))
+      (should (functionp (a2ui--connection-call-sender conn)))
+      (should (functionp (a2ui--connection-response-sender conn))))))
+
+(ert-deftest a2ui-agui-events-resolve-agent-function-response ()
+  (let* ((conn (a2ui-test--call-connection))
+         (surface (a2ui--make-surface :id "s" :version "v1.0"))
+         (sent nil)
+         (seen nil))
+    (setf (a2ui--connection-options conn)
+          (list :protocol 'agui :seen (make-hash-table :test #'equal)))
+    (puthash "s" surface (a2ui--connection-surfaces conn))
+    (setf (a2ui--connection-send conn)
+          (lambda (envelope &optional _meta) (push envelope sent)))
+    (a2ui-call-agent-function
+     "lookup" :surface surface :connection conn
+     :callback (lambda (payload) (setq seen payload)))
+    (let ((call-id (a2ui--jget (a2ui--jget (car sent) "callAgentFunction")
+                               "functionCallId")))
+      (a2ui-a2a-handle-event
+       conn
+       (list :data
+             (format
+              "{\"type\":\"ACTIVITY_SNAPSHOT\",\"messageId\":\"a2ui-function-%s\",\"activityType\":\"a2ui-surface\",\"content\":{\"a2ui_operations\":[{\"version\":\"1.0\",\"agentFunctionResponse\":{\"functionCallId\":\"%s\",\"value\":{\"ok\":true}}}]},\"replace\":true}"
+              call-id call-id)))
+      (should seen)
+      (should (eq (a2ui--jget (a2ui--jget seen "value") "ok") t)))))
+
+(ert-deftest a2ui-agui-call-renderer-function-answers-without-warning ()
+  (let* ((conn (a2ui-test--conn))
+         (sent nil)
+         (catalog "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"))
+    (unwind-protect
+        (progn
+          (setf (a2ui--connection-options conn) (list :protocol 'agui))
+          (a2ui-register-function
+           "getAnswer" (lambda (&rest _) "yes")
+           :catalog catalog :allowed-callers "rendererOrAgent")
+          (setf (a2ui--connection-response-sender conn)
+                (lambda (envelope) (push envelope sent)))
+          (a2ui-handle-message
+           conn
+           (a2ui-json-parse
+            "{\"callRendererFunction\":{\"functionCallId\":\"fc1\",\"callFunction\":{\"@call\":\"getAnswer\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\"}}}"))
+          (should (= (length sent) 1))
+          (should (a2ui--jget (car sent) "rendererFunctionResponse"))
+          (should-not (seq-some (lambda (entry)
+                                  (equal (nth 2 entry)
+                                         "RENDERER_FUNCTION_UNAVAILABLE"))
+                                (a2ui--connection-log conn))))
+      (a2ui-unregister-function "getAnswer" catalog))))
+
+(ert-deftest a2ui-mcp-call-agent-function-uses-reserved-tool ()
+  (let* ((conn (a2ui-test--mcp-conn))
+         (sent nil)
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"callAgentFunction\":{\"surfaceId\":\"s\",\"functionCallId\":\"c1\",\"callFunction\":{\"@call\":\"lookup\",\"args\":{\"q\":\"x\"}}}}")))
+    (a2ui--mcp-set-option conn :send (lambda (request) (push request sent)))
+    (a2ui--mcp-set-option conn :next-id 0)
+    (funcall (a2ui--mcp-action-sender conn) envelope)
+    (should (= (length sent) 1))
+    (let* ((request (car sent))
+           (params (a2ui--jget request "params")))
+      (should (equal (a2ui--jget request "method") "tools/call"))
+      (should (equal (a2ui--jget params "name") "a2ui_call_function"))
+      (should (equal (a2ui--jget (a2ui--jget params "arguments")
+                                 "functionCallId")
+                     "c1")))))
+
+(ert-deftest a2ui-a2a-send-call-function-uses-data-part ()
+  (let* ((conn (a2ui-test--conn))
+         (captured nil)
+         (envelope (a2ui-json-parse
+                    "{\"version\":\"1.0\",\"callAgentFunction\":{\"surfaceId\":\"s\",\"functionCallId\":\"c1\",\"callFunction\":{\"@call\":\"lookup\"}}}")))
+    (cl-letf (((symbol-function 'a2ui--a2a-start-process)
+               (lambda (_connection file _handler)
+                 (with-temp-buffer
+                   (insert-file-contents file)
+                   (setq captured (buffer-string)))
+                 nil)))
+      (a2ui-a2a-send-envelope conn envelope))
+    (let* ((request (a2ui-json-parse captured))
+           (message (a2ui--jget (a2ui--jget request "params") "message"))
+           (part (aref (a2ui--jget message "parts") 0)))
+      (should (equal (a2ui--jget request "method") "message/send"))
+      (should (equal (a2ui--jget part "kind") "data"))
+      (should (equal (a2ui--jget
+                      (aref (a2ui--jget part "data") 0)
+                      "callAgentFunction")
+                     (a2ui--jget envelope "callAgentFunction"))))))
+
 (provide 'a2ui-test)

@@ -559,7 +559,8 @@ this prefix concatenated with \"v0.9\" and the like.")
 (defconst a2ui--v09-keys '("createSurface" "updateComponents" "updateDataModel")
   "Envelope keys introduced in v0.9.")
 
-(defconst a2ui--v10-keys '("callRendererFunction" "agentFunctionResponse")
+(defconst a2ui--v10-keys '("callRendererFunction" "agentFunctionResponse"
+                           "callAgentFunction" "rendererFunctionResponse")
   "Envelope keys introduced in v1.0.")
 
 (defun a2ui-version-from-extension-uri (uri)
@@ -622,7 +623,10 @@ The envelope `version' field wins, then the envelope shape."
           (call (or (a2ui--jget value "@call") (a2ui--jget value "call"))))
       (cond
        ((and (stringp path) (= 1 (length value))) (list :path path))
-       ((stringp call) (list :call call (a2ui--jget value "args")))
+       ((stringp call)
+        (let ((catalog (a2ui--jget value "catalogId")))
+          (append (list :call call (a2ui--jget value "args"))
+                  (when (stringp catalog) (list catalog)))))
        ((a2ui--jhas value "literalString")
         (list :lit (a2ui--jget value "literalString")))
        ((a2ui--jhas value "literalNumber")
@@ -729,6 +733,7 @@ returns nil for static children."
   (rendered (make-hash-table :test #'equal))
   (render-errors (make-hash-table :test #'equal))
   (validation-errors (make-hash-table :test #'equal))
+  (agent-calls (make-hash-table :test #'equal))
   (pending nil)
   (generation 0)
   (revision 0))
@@ -744,6 +749,7 @@ returns nil for static children."
   (surface-order nil)
   (send nil)
   (response-sender nil)
+  (call-sender nil)
   (state 'connecting)
   (task-id nil)
   (context-id nil)
@@ -1089,8 +1095,9 @@ which is what list iterators rely on."
    ((null context-path) (concat "/" pointer))
    (t (concat context-path "/" pointer))))
 
-(defun a2ui--resolve-call (name args context-path surface)
-  "Resolve the function call NAME with ARGS in CONTEXT-PATH and SURFACE."
+(defun a2ui--resolve-call (name args context-path surface &optional catalog)
+  "Resolve the function call NAME with ARGS in CONTEXT-PATH and SURFACE.
+CATALOG is the explicit catalogId of the call, or nil."
   (pcase name
     ((or "@index" "index")
      (let ((match (and (stringp context-path)
@@ -1134,10 +1141,39 @@ which is what list iterators rely on."
      (cl-some (lambda (arg) (a2ui-resolve-value arg context-path surface))
               (append (a2ui--jget args "values") nil)))
     (_
-     (a2ui--report-error a2ui--current-connection "UNKNOWN_FUNCTION"
-                         (format "Unknown A2UI function: %s" name)
-                         'function)
-     nil)))
+     (a2ui--resolve-unknown-call name args context-path surface catalog))))
+
+(defun a2ui--resolve-unknown-call (name args context-path surface catalog)
+  "Resolve a function call not handled by the built-in functions.
+NAME, ARGS, CONTEXT-PATH, SURFACE and CATALOG are the call parts.  A
+local implementation runs immediately; otherwise a v1.0 agent function
+is routed through `callAgentFunction` and its cached value is returned
+once it settles."
+  (let* ((connection a2ui--current-connection)
+         (catalog (or catalog
+                      (and surface (a2ui--surface-catalog-id surface))
+                      (cdr (assoc "v1.0" a2ui-standard-catalog-ids))))
+         (definition (and (stringp name)
+                          (a2ui--function-definition name catalog))))
+    (cond
+     ((string-prefix-p "@" (or name ""))
+      (a2ui--report-error connection "UNKNOWN_FUNCTION"
+                          (format "Unknown A2UI function: %s" name)
+                          'function)
+      nil)
+     ((and definition (plist-get definition :handler))
+      (a2ui--invoke-function-definition
+       connection name definition
+       (a2ui--resolve-call-args args context-path surface)
+       context-path surface nil))
+     ((and connection (a2ui--can-route-agent-call-p connection surface))
+      (a2ui--resolve-agent-call connection name args catalog
+                                context-path surface))
+     (t
+      (a2ui--report-error connection "UNKNOWN_FUNCTION"
+                          (format "Unknown A2UI function: %s" name)
+                          'function)
+      nil))))
 
 (defun a2ui-resolve-value (value &optional context-path surface)
   "Resolve VALUE to a Lisp value.
@@ -1158,7 +1194,7 @@ flag, which is what DynamicBoolean coercion requires."
                          (a2ui--surface-data surface)
                          (a2ui--resolve-path (nth 1 form) context-path))))
             (:call (a2ui--resolve-call (nth 1 form) (nth 2 form)
-                                       context-path surface))
+                                       context-path surface (nth 3 form)))
             (_ (nth 1 form)))))
     (if (and (a2ui--jobject-p result) (a2ui--jhas result "valid"))
         (a2ui--jget result "valid")
@@ -1748,6 +1784,10 @@ looked up in `a2ui-local-action-functions' first."
     (vconcat (mapcar (lambda (each)
                        (a2ui--resolve-call-args each context surface))
                      (append value nil))))
+   ((and (consp value) (keywordp (car value)))
+    (if (memq (car value) '(:path :call))
+        (a2ui-resolve-value value context surface)
+      value))
    ((a2ui--jobject-p value)
     (let* ((version (or (and surface (a2ui--surface-version surface)) "v1.0"))
            (form (a2ui--normalize-value version value)))
@@ -1880,6 +1920,317 @@ VERSION is the negotiated protocol version."
       (a2ui--report-warning connection "INVALID_FUNCTION_RESPONSE"
                             (format "No pending call for %s" call-id))
       nil))))
+
+;;; Outgoing agent function calls
+
+(defvar a2ui--function-call-counter 0
+  "Counter used to make generated `functionCallId' values unique.")
+
+(defun a2ui--next-function-call-id ()
+  "Return a fresh `functionCallId' for a renderer-initiated call."
+  (setq a2ui--function-call-counter (1+ a2ui--function-call-counter))
+  (format "call-%s-%d" (format-time-string "%s%N")
+          a2ui--function-call-counter))
+
+(defun a2ui--pending-agent-calls (connection &optional create)
+  "Return the pending agent call table of CONNECTION.
+With CREATE non-nil create and store the table when it is missing."
+  (let ((pending (plist-get (a2ui--connection-options connection)
+                            :pending-agent-calls)))
+    (when (and (null pending) create)
+      (setq pending (make-hash-table :test #'equal))
+      (setf (a2ui--connection-options connection)
+            (plist-put (a2ui--connection-options connection)
+                       :pending-agent-calls pending)))
+    pending))
+
+(defun a2ui--can-send-agent-function-p (connection)
+  "Return non-nil when CONNECTION can send a `callAgentFunction'."
+  (and connection
+       (not (eq (a2ui--connection-kind connection) 'file))
+       (or (a2ui--connection-call-sender connection)
+           (a2ui--connection-send connection))
+       t))
+
+(defun a2ui--can-route-agent-call-p (connection surface)
+  "Return non-nil when calls on SURFACE may be routed to the agent."
+  (and surface
+       (a2ui--can-send-agent-function-p connection)))
+
+(defun a2ui--function-catalog-id (surface &optional catalog)
+  "Return the catalogId for a function call on SURFACE.
+CATALOG wins; otherwise the surface catalog or the v1.0 basic catalog."
+  (or catalog
+      (and surface (a2ui--surface-catalog-id surface))
+      (cdr (assoc "v1.0" a2ui-standard-catalog-ids))))
+
+(defun a2ui--agent-function-envelope (surface-id call-id call-function)
+  "Return the v1.0 `callAgentFunction' envelope for CALL-FUNCTION."
+  (list (cons "version" "1.0")
+        (cons "callAgentFunction"
+              (list (cons "surfaceId" surface-id)
+                    (cons "functionCallId" call-id)
+                    (cons "callFunction" call-function)))))
+
+(defun a2ui--function-call-body (name args catalog)
+  "Return a `callFunction' object for NAME, ARGS and CATALOG."
+  (append (list (cons "@call" name))
+          (when (and (stringp catalog) (not (string-empty-p catalog)))
+            (list (cons "catalogId" catalog)))
+          (when args
+            (list (cons "args" args)))))
+
+(defun a2ui--call-agent-options (rest)
+  "Return a plist of options parsed from REST.
+REST is either a keyword plist or the positional tail
+ARGS [SURFACE [CALLBACK [CATALOG]]]."
+  (if (or (null rest) (not (keywordp (car rest))))
+      (let* ((first (car rest))
+             (surface-first (and (a2ui--surface-p first) first))
+             (items rest)
+             (args (if surface-first (nth 1 items) (nth 0 items)))
+             (surface (if surface-first (nth 0 items) (nth 1 items)))
+             (callback (nth 2 items))
+             (catalog (nth 3 items)))
+        ;; (NAME ARGS CALLBACK) with the current surface is also accepted.
+        (when (and (null surface-first) (functionp surface) (null callback))
+          (setq callback surface surface nil catalog nil))
+        (append (when args (list :args args))
+                (when surface (list :surface surface))
+                (when callback (list :callback callback))
+                (when catalog (list :catalog catalog))))
+    (let ((options nil)
+          (items rest))
+      (while items
+        (let ((key (car items))
+              (value (cadr items)))
+          (unless (keywordp key)
+            (error "Invalid callAgentFunction option: %S" key))
+          (setq options (plist-put options key value)
+                items (cddr items))))
+      options)))
+
+(defun a2ui--resolve-surface-option (connection option)
+  "Return the surface named by OPTION on CONNECTION, or nil."
+  (cond
+   ((a2ui--surface-p option) option)
+   ((stringp option) (and connection (a2ui--surface-get connection option)))
+   (t nil)))
+
+(defun a2ui-call-agent-function (name &rest rest)
+  "Call agent function NAME and return the sent envelope, or nil.
+REST is either a keyword plist or positional
+ARGS [SURFACE [CALLBACK [CATALOG]]].  Keyword keys are `:args',
+`:surface' (a surface or its id), `:surface-id', `:catalog',
+`:catalog-id', `:connection', `:callback', `:function-call-id' and
+`:context'.  The call is routed through the connection's
+`call-sender' (or `send'), and CALLBACK receives the matching
+`agentFunctionResponse' payload when it arrives."
+  (let* ((swapped (and (a2ui--surface-p name)
+                       (stringp (car rest))
+                       (cons (car rest) (cons name (cdr rest)))))
+         (name (if swapped (car swapped) name))
+         (rest (if swapped (cdr swapped) rest))
+         (options (a2ui--call-agent-options rest))
+         (connection (or (plist-get options :connection)
+                         a2ui--current-connection))
+         (surface-option (or (plist-get options :surface)
+                             (plist-get options :surface-id)))
+         (surface (or (a2ui--resolve-surface-option connection surface-option)
+                      (and (null surface-option)
+                           (a2ui--surface-p a2ui--current-surface)
+                           a2ui--current-surface)
+                      (and (stringp surface-option)
+                           (a2ui--surface-p a2ui--current-surface)
+                           (equal (a2ui--surface-id a2ui--current-surface)
+                                  surface-option)
+                           a2ui--current-surface)))
+         (surface-id (cond
+                      ((stringp surface-option) surface-option)
+                      (surface (a2ui--surface-id surface))
+                      ((a2ui--surface-p a2ui--current-surface)
+                       (a2ui--surface-id a2ui--current-surface))))
+         (catalog (a2ui--function-catalog-id
+                   surface
+                   (or (plist-get options :catalog)
+                       (plist-get options :catalog-id))))
+         (args (let ((raw (plist-get options :args)))
+                 (if (and surface raw)
+                     (a2ui--resolve-call-args
+                      raw (plist-get options :context) surface)
+                   raw)))
+         (call-id (or (plist-get options :function-call-id)
+                      (a2ui--next-function-call-id)))
+         (callback (or (plist-get options :callback) #'ignore))
+         (sender (and connection
+                      (or (a2ui--connection-call-sender connection)
+                          (unless (eq (a2ui--connection-kind connection) 'file)
+                            (a2ui--connection-send connection))))))
+    (cond
+     ((not (stringp name))
+      (a2ui--report-warning connection "INVALID_FUNCTION_CALL"
+                            "callAgentFunction without a function name")
+      nil)
+     ((null connection)
+      (a2ui--report-error nil "TRANSPORT_ERROR"
+                          "No A2UI connection for callAgentFunction"
+                          'transport)
+      nil)
+     ((not (stringp surface-id))
+      (a2ui--report-warning connection "INVALID_FUNCTION_CALL"
+                            "callAgentFunction without surfaceId")
+      nil)
+     ((null sender)
+      (a2ui--report-warning
+       connection "AGENT_FUNCTION_UNAVAILABLE"
+       (format "No callAgentFunction channel on %s; %s not sent"
+               (a2ui--connection-kind connection) call-id))
+      nil)
+     (t
+      (let* ((pending (a2ui--pending-agent-calls connection t))
+             (envelope (a2ui--agent-function-envelope
+                        surface-id call-id
+                        (a2ui--function-call-body name args catalog))))
+        (if (gethash call-id pending)
+            (progn
+              (a2ui--report-warning connection "DUPLICATE_FUNCTION_CALL"
+                                    (format "A call with functionCallId %s is already pending"
+                                            call-id))
+              nil)
+          (puthash call-id callback pending)
+          (condition-case err
+              (progn
+                (funcall sender envelope)
+                envelope)
+            (error
+             (remhash call-id pending)
+             (a2ui--report-error connection "TRANSPORT_ERROR"
+                                 (error-message-string err) 'transport)
+             nil))))))))
+
+(defun a2ui--invoke-function-definition (connection name definition args
+                                          context-path surface
+                                          &optional user-activated)
+  "Invoke local function DEFINITION for NAME with resolved ARGS.
+CONTEXT-PATH and SURFACE scope evaluation.  USER-ACTIVATED allows
+functions with `requires-user-activation'; `agentOnly' functions are
+never callable from the renderer."
+  (let ((allowed (plist-get definition :allowed-callers))
+        (handler (plist-get definition :handler)))
+    (cond
+     ((equal allowed "agentOnly")
+      (a2ui--report-error connection "EXPRESSION_ERROR"
+                          (format "Function %s cannot be called by the renderer"
+                                  name)
+                          'function)
+      nil)
+     ((and (plist-get definition :requires-user-activation)
+           (not user-activated))
+      (a2ui--report-error connection "EXPRESSION_ERROR"
+                          (format "Function %s requires user activation" name)
+                          'function)
+      nil)
+     ((null handler)
+      nil)
+     (t
+      (condition-case err
+          (funcall handler args context-path surface)
+        (error
+         (a2ui--report-error connection "EXECUTION_ERROR"
+                             (error-message-string err) 'function)
+         nil))))))
+
+(defun a2ui--report-agent-function-error (connection name payload)
+  "Report an agent function error PAYLOAD for function NAME on CONNECTION."
+  (let* ((error (a2ui--jget payload "error"))
+         (code (a2ui--jget error "code"))
+         (message (a2ui--jget error "message"))
+         (call-id (a2ui--jget payload "functionCallId")))
+    (a2ui--report-error
+     connection "EXPRESSION_ERROR"
+     (format "Agent function %s failed%s: %s"
+             name
+             (if (stringp call-id) (format " (%s)" call-id) "")
+             (if (stringp message) message
+               (if (stringp code) code "error")))
+     'function)))
+
+(defun a2ui--agent-call-redraw (connection surface)
+  "Redraw SURFACE of CONNECTION after an agent function answer."
+  (when (a2ui--surface-p surface)
+    (a2ui--surface-touch surface)
+    (if (fboundp 'a2ui-apply-result)
+        (a2ui-apply-result connection
+                           (list :surface surface
+                                 :redraw (a2ui--surface-id surface)))
+      (funcall a2ui--request-redraw-function surface))))
+
+(defun a2ui--resolve-agent-call (connection name args catalog
+                                  context-path surface)
+  "Route an unimplemented function call to the agent and return cached value.
+NAME, ARGS, CATALOG, CONTEXT-PATH and SURFACE describe the call.
+The first evaluation sends `callAgentFunction' and returns nil; a
+later render returns the settled value from the surface cache."
+  (let* ((resolved (condition-case err
+                       (a2ui--resolve-call-args args context-path surface)
+                     (error
+                      (a2ui--report-error connection "EXPRESSION_ERROR"
+                                          (error-message-string err)
+                                          'function)
+                      'a2ui--args-failed)))
+         (cache (a2ui--surface-agent-calls surface)))
+    (unless (eq resolved 'a2ui--args-failed)
+      (unless (hash-table-p cache)
+        (setq cache (make-hash-table :test #'equal))
+        (setf (a2ui--surface-agent-calls surface) cache))
+      (let* ((canonical (condition-case nil
+                            (if (null resolved) "{}"
+                              (a2ui-json-serialize resolved))
+                          (error nil)))
+             (key (list (a2ui--surface-id surface) catalog name canonical))
+             (entry (gethash key cache)))
+        (cond
+         ((and entry (eq (plist-get entry :state) 'done))
+          (plist-get entry :value))
+         (entry
+          nil)
+         ((null canonical)
+          (a2ui--report-error connection "EXPRESSION_ERROR"
+                              (format "Arguments of %s are not valid JSON" name)
+                              'function)
+          nil)
+         (t
+          (puthash key (list :state 'pending) cache)
+          (let ((sent
+                 (a2ui-call-agent-function
+                  name
+                  :args resolved
+                  :surface surface
+                  :catalog catalog
+                  :connection connection
+                  :callback
+                  (lambda (payload)
+                    (let ((current (gethash key cache))
+                          (live (a2ui--surface-get
+                                 connection (a2ui--surface-id surface))))
+                      (when (and (or (null live) (eq live surface))
+                                 current
+                                 (eq (plist-get current :state) 'pending))
+                        (if (a2ui--jhas payload "error")
+                            (progn
+                              (puthash key (list :state 'error
+                                                 :error payload)
+                                       cache)
+                              (a2ui--report-agent-function-error
+                               connection name payload))
+                          (puthash key
+                                   (list :state 'done
+                                         :value (a2ui--jget payload "value"))
+                                   cache))
+                        (a2ui--agent-call-redraw connection surface)))))))
+            (unless sent
+              (puthash key (list :state 'error) cache)))
+          nil))))))
 
 ;;; Streaming parsers
 ;;

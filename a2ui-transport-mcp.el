@@ -554,14 +554,26 @@ wraps it: the recipe server's `action' tool reads `arguments.name' and
 `arguments.context' (R38, measured)."
   (a2ui--action-payload envelope))
 
-(defun a2ui--mcp-action-sender (connection)
-  "Return the `a2ui--connection-send' function for CONNECTION.
-With a `:tool' option the action travels as a `tools/call' of that
-tool; without one it is a `notifications/a2ui/action' notification
-carrying the envelope, as the design specifies.  An earlier revision
-invented a tool name instead, which the recipe server answered with a
-silent `Unknown tool' result (R38)."
-  (lambda (envelope &optional _meta)
+(defun a2ui--mcp-send-envelope (connection envelope)
+  "Send renderer-to-agent ENVELOPE over MCP CONNECTION.
+Function calls use the reserved `a2ui_call_function' tool and
+renderer responses the reserved `a2ui_function_response' tool; actions
+keep the `:tool' option or the notification fallback."
+  (cond
+   ((a2ui--jhas envelope "callAgentFunction")
+    (let ((body (a2ui--jget envelope "callAgentFunction")))
+      (a2ui-mcp-call
+       connection "tools/call"
+       (list (cons "name" "a2ui_call_function")
+             (cons "arguments" body))
+       (lambda (result)
+         (a2ui-mcp-handle-result connection result)))))
+   ((a2ui--jhas envelope "rendererFunctionResponse")
+    (a2ui-mcp-call
+     connection "tools/call"
+     (list (cons "name" "a2ui_function_response")
+           (cons "arguments" (a2ui--jget envelope "rendererFunctionResponse")))))
+   (t
     (let ((tool (a2ui--mcp-option connection :tool nil)))
       (if tool
           (a2ui-mcp-call
@@ -571,7 +583,17 @@ silent `Unknown tool' result (R38)."
         (funcall (a2ui--mcp-option connection :send (lambda (_request) nil))
                  (list (cons "jsonrpc" "2.0")
                        (cons "method" "notifications/a2ui/action")
-                       (cons "params" envelope)))))))
+                       (cons "params" envelope))))))))
+
+(defun a2ui--mcp-action-sender (connection)
+  "Return the `a2ui--connection-send' function for CONNECTION.
+With a `:tool' option the action travels as a `tools/call' of that
+tool; without one it is a `notifications/a2ui/action' notification
+carrying the envelope, as the design specifies.  An earlier revision
+invented a tool name instead, which the recipe server answered with a
+silent `Unknown tool' result (R38)."
+  (lambda (envelope &optional _meta)
+    (a2ui--mcp-send-envelope connection envelope)))
 
 (defun a2ui-mcp-connect (command-or-url &optional name)
   "Connect to an MCP server and return the connection.
@@ -596,6 +618,9 @@ connection."
       (a2ui--mcp-start-stdio connection command-or-url))
     (setf (a2ui--connection-send connection)
           (a2ui--mcp-action-sender connection))
+    (setf (a2ui--connection-call-sender connection)
+          (lambda (envelope)
+            (a2ui--mcp-send-envelope connection envelope)))
     (setf (a2ui--connection-response-sender connection)
           (lambda (envelope)
             (a2ui-mcp-call
